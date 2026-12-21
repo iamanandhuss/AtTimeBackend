@@ -24,6 +24,8 @@ export function mapDriverRow(row, { includeSensitive = false } = {}) {
     telegramId: row.telegram_id || null,
     telegramUsername: row.telegram_username || '',
     telegramChatId: row.telegram_chat_id || '',
+    role: row.role || 'driver',
+    botState: row.bot_state && typeof row.bot_state === 'object' ? row.bot_state : {},
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -32,6 +34,25 @@ export function mapDriverRow(row, { includeSensitive = false } = {}) {
     mapped.otpExpiresAt = row.otp_expires_at ? new Date(row.otp_expires_at) : null;
   }
   return mapped;
+}
+
+export function mapCustomerRow(row) {
+  if (!row) return null;
+  return {
+    _id: row.id,
+    id: row.id,
+    customerCode: row.customer_code,
+    name: row.name || '',
+    phone: row.phone || '',
+    savedAddress: row.saved_address || '',
+    savedLandmark: row.saved_landmark || '',
+    savedLat: row.saved_lat != null ? Number(row.saved_lat) : null,
+    savedLng: row.saved_lng != null ? Number(row.saved_lng) : null,
+    locationLink: row.location_link || '',
+    locationSavedBy: row.location_saved_by || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 export function mapOrderRow(row, items = []) {
@@ -44,7 +65,11 @@ export function mapOrderRow(row, items = []) {
     driverId: row.driver_id || null,
     status: row.status,
     customerName: row.customer_name,
-    customerPhone: row.customer_phone,
+    customerPhone: row.customer_phone || '',
+    customerCode: row.customer_code || '',
+    customerId: row.customer_id || null,
+    billSlipUrl: row.bill_slip_url || '',
+    locationPending: Boolean(row.location_pending),
     pickupLocation: {
       name: row.pickup_name,
       address: row.pickup_address,
@@ -53,10 +78,10 @@ export function mapOrderRow(row, items = []) {
     },
     deliveryLocation: {
       label: row.delivery_label || 'HOME ADDRESS',
-      address: row.delivery_address,
+      address: row.delivery_address || '',
       landmark: row.delivery_landmark || '',
-      lat: Number(row.delivery_lat),
-      lng: Number(row.delivery_lng),
+      lat: row.delivery_lat != null ? Number(row.delivery_lat) : null,
+      lng: row.delivery_lng != null ? Number(row.delivery_lng) : null,
     },
     items: itemRows.map((item) => ({
       _id: item.id,
@@ -69,9 +94,9 @@ export function mapOrderRow(row, items = []) {
     paymentMethod: row.payment_method,
     paymentStatus: row.payment_status,
     pickupCode: row.pickup_code,
-    deliveryOtp: row.delivery_otp,
-    distanceKm: Number(row.distance_km ?? 3.2),
-    etaMinutes: Number(row.eta_minutes ?? 12),
+    deliveryOtp: row.delivery_otp || '',
+    distanceKm: row.distance_km != null ? Number(row.distance_km) : 0,
+    etaMinutes: row.eta_minutes != null ? Number(row.eta_minutes) : 0,
     assignedAt: row.assigned_at,
     pickedUpAt: row.picked_up_at,
     deliveredAt: row.delivered_at,

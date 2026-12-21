@@ -11,7 +11,11 @@ const orderSchema = new mongoose.Schema(
       index: true,
     },
     customerName: { type: String, required: true },
-    customerPhone: { type: String, required: true },
+    customerPhone: { type: String, default: '' },
+    customerCode: { type: String, default: '', index: true },
+    customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
+    billSlipUrl: { type: String, default: '' },
+    locationPending: { type: Boolean, default: false },
     pickupLocation: {
       name: { type: String, required: true },
       address: { type: String, required: true },
@@ -20,10 +24,10 @@ const orderSchema = new mongoose.Schema(
     },
     deliveryLocation: {
       label: { type: String, default: 'HOME ADDRESS' },
-      address: { type: String, required: true },
-      landmark: { type: String, default: 'Saved customer location · GPS pin available' },
-      lat: { type: Number, required: true },
-      lng: { type: Number, required: true },
+      address: { type: String, default: '' },
+      landmark: { type: String, default: '' },
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
     },
     items: [
       {
@@ -45,7 +49,7 @@ const orderSchema = new mongoose.Schema(
       default: 'paid',
     },
     pickupCode: { type: String, required: true },
-    deliveryOtp: { type: String, required: true },
+    deliveryOtp: { type: String, default: '' },
     distanceKm: { type: Number, default: 3.2 },
     etaMinutes: { type: Number, default: 12 },
     assignedAt: { type: Date, default: null },

@@ -29,9 +29,13 @@ services:
         value: "true"
       - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: TELEGRAM_ADMIN_IDS
+        sync: false
       - key: WEBAPP_URL
         sync: false
       - key: TELEGRAM_WEBHOOK_URL
         sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
         generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false

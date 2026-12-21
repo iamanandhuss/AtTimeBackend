@@ -1,4 +1,5 @@
-import { emitToDriver } from '../services/socketService.js';
+import { resolveIncomingLocation } from '../services/locationParser.js';
+import { emitBroadcast, emitToDriver } from '../services/socketService.js';
 import { getStore } from '../services/store/index.js';
 import { notifyDriverTelegram } from '../services/telegramBotService.js';
 
@@ -25,8 +26,47 @@ export async function getAssignedOrders(req, res, next) {
 
 export async function getOrderById(req, res, next) {
   try {
-    const order = await getStore().getOrderByIdOrNumber(req.params.id, req.driver._id);
+    const order = await getStore().getOrderByIdOrNumber(req.params.id, req.driver._id, {
+      isAdmin: req.driver?.role === 'admin',
+    });
     return res.json({ order });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getCustomerByCode(req, res, next) {
+  try {
+    const customer = await getStore().findCustomerByCode(req.params.code);
+    if (!customer) {
+      return res.status(404).json({ message: 'Customer code not found' });
+    }
+    return res.json({ customer });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function saveOrderLocation(req, res, next) {
+  try {
+    const resolved = await resolveIncomingLocation(req.body);
+    if (!resolved || (resolved.lat == null && !resolved.address && !resolved.locationLink)) {
+      return res.status(400).json({
+        message: 'Please provide GPS coordinates, a WhatsApp/Google Maps location link, or an address.',
+      });
+    }
+
+    const order = await getStore().updateOrderLocation(req.params.id, req.driver, resolved);
+    if (order.driverId) {
+      emitToDriver(order.driverId, 'order:updated', order);
+    }
+    if (order.status === 'available') {
+      emitBroadcast('order:updated', order);
+    }
+    return res.json({
+      message: 'Customer location saved for this order and future orders.',
+      order,
+    });
   } catch (err) {
     return next(err);
   }

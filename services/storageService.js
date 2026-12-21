@@ -9,23 +9,24 @@ function parseDataUri(dataUri) {
   return { mimeType, ext, buffer };
 }
 
-export async function uploadDriverImage({ bucket, pathPrefix, dataUri, isPublic = false }) {
-  if (!dataUri || !String(dataUri).startsWith('data:image/')) {
-    return String(dataUri || '');
-  }
-
+export async function uploadBuffer({
+  bucket,
+  pathPrefix,
+  buffer,
+  mimeType = 'image/jpeg',
+  ext = 'jpg',
+  isPublic = false,
+}) {
+  if (!buffer) return '';
   if (getActiveDbProvider() !== 'supabase') {
-    return dataUri;
+    return `data:${mimeType};base64,${buffer.toString('base64')}`;
   }
-
-  const parsed = parseDataUri(dataUri);
-  if (!parsed) return '';
 
   const supabase = getSupabaseClient();
-  const filePath = `${pathPrefix}-${Date.now()}.${parsed.ext}`;
+  const filePath = `${pathPrefix}-${Date.now()}.${ext}`;
 
-  const { error } = await supabase.storage.from(bucket).upload(filePath, parsed.buffer, {
-    contentType: parsed.mimeType,
+  const { error } = await supabase.storage.from(bucket).upload(filePath, buffer, {
+    contentType: mimeType,
     upsert: true,
   });
 
@@ -46,4 +47,26 @@ export async function uploadDriverImage({ bucket, pathPrefix, dataUri, isPublic 
     return filePath;
   }
   return data?.signedUrl || filePath;
+}
+
+export async function uploadDriverImage({ bucket, pathPrefix, dataUri, isPublic = false }) {
+  if (!dataUri || !String(dataUri).startsWith('data:image/')) {
+    return String(dataUri || '');
+  }
+
+  if (getActiveDbProvider() !== 'supabase') {
+    return dataUri;
+  }
+
+  const parsed = parseDataUri(dataUri);
+  if (!parsed) return '';
+
+  return uploadBuffer({
+    bucket,
+    pathPrefix,
+    buffer: parsed.buffer,
+    mimeType: parsed.mimeType,
+    ext: parsed.ext,
+    isPublic,
+  });
 }

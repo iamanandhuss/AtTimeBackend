@@ -2,12 +2,10 @@ import { dispatchSmsOtp, generateOtpCode, isDevOtpMode } from '../services/otpSe
 import { getStore } from '../services/store/index.js';
 import { signDriverToken } from '../utils/jwt.js';
 import { formatIndianPhone, normalizePhoneDigits } from '../utils/phone.js';
-import { verifyTelegramInitData } from '../utils/telegramAuth.js';
+import { isConfiguredAdminTelegramId, verifyTelegramInitData } from '../utils/telegramAuth.js';
 
 const DEFAULT_DOCS = [
-  { name: 'Driving License', number: 'KL-01-20210045821', status: 'Verified' },
-  { name: 'Vehicle RC', number: 'KL 01 AB 1234', status: 'Verified' },
-  { name: 'Aadhaar KYC', number: 'XXXX XXXX 4821', status: 'Verified' },
+  { name: 'Partner KYC', number: 'Not submitted', status: 'Pending' },
 ];
 
 export async function sendOtp(req, res, next) {
@@ -25,22 +23,21 @@ export async function sendOtp(req, res, next) {
       const count = await store.countDrivers();
       driver = await store.createDriver({
         partnerId: `DP-${2048 + count}`,
-        name: 'Rahul Menon',
-        firstName: 'Rahul',
+        name: `Partner ${digits.slice(-4)}`,
+        firstName: 'Partner',
         phone: formattedPhone,
         phoneDigits: digits,
-        email: 'rahul.menon@swiftdrop.in',
+        email: '',
         isOnline: true,
+        totalDeliveries: 0,
         vehicle: {
           type: 'Two-wheeler',
-          number: 'KL 01 AB 1234',
-          model: 'Honda Activa 6G',
+          number: 'Not set',
+          model: 'Two-wheeler',
         },
         documents: DEFAULT_DOCS,
       });
     }
-
-    await store.seedDriverWorkspace(driver);
 
     const otpCode = generateOtpCode(6);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -95,6 +92,9 @@ export async function verifyOtp(req, res, next) {
             telegramChatId: verifiedTg.user.id,
           });
         }
+        if (isConfiguredAdminTelegramId(verifiedTg.user.id) && safeDriver.role !== 'admin') {
+          safeDriver = await store.setDriverRole(safeDriver._id, 'admin');
+        }
       }
     }
 
@@ -123,6 +123,7 @@ export async function telegramLogin(req, res, next) {
     }
 
     const tgUser = verified.user;
+    const isAdmin = isConfiguredAdminTelegramId(tgUser.id);
     const store = getStore();
     let driver = await store.findDriverByTelegramId(tgUser.id);
 
@@ -155,10 +156,12 @@ export async function telegramLogin(req, res, next) {
         email: '',
         avatarUrl: tgUser.photoUrl || '',
         isOnline: true,
+        totalDeliveries: 0,
+        role: isAdmin ? 'admin' : 'driver',
         vehicle: {
           type: 'Two-wheeler',
-          number: 'KL 01 AB 1234',
-          model: 'Honda Activa 6G',
+          number: 'Not set',
+          model: 'Two-wheeler',
         },
         documents: DEFAULT_DOCS,
         telegramId: tgUser.id,
@@ -176,7 +179,10 @@ export async function telegramLogin(req, res, next) {
       });
     }
 
-    await store.seedDriverWorkspace(driver);
+    if (isAdmin && driver.role !== 'admin') {
+      driver = await store.setDriverRole(driver._id, 'admin');
+    }
+
     const token = signDriverToken(driver);
 
     return res.json({

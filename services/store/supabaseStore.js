@@ -1,8 +1,15 @@
 import { getSupabaseClient } from '../../config/supabase.js';
+import { normalizeCustomerCode } from '../billParserService.js';
 import { buildEarningsSummaryFromData } from '../earningsService.js';
-import { buildSeedDataset } from '../seedData.js';
 import { uploadDriverImage } from '../storageService.js';
 import {
+  computeRouteMetrics,
+  formatAdminOrderData,
+  getDefaultPickupLocation,
+  normalizeLocationPayload,
+} from './orderHelpers.js';
+import {
+  mapCustomerRow,
   mapDeliveryRow,
   mapDriverRow,
   mapNotificationRow,
@@ -29,26 +36,30 @@ function toOrderInsertRow(order, driverId = null) {
   return {
     order_number: order.orderNumber,
     driver_id: driverId,
-    status: order.status,
+    status: order.status || 'available',
     customer_name: order.customerName,
-    customer_phone: order.customerPhone,
+    customer_phone: order.customerPhone || '',
+    customer_code: order.customerCode || '',
+    customer_id: order.customerId || null,
+    bill_slip_url: order.billSlipUrl || '',
+    location_pending: Boolean(order.locationPending),
     pickup_name: order.pickupLocation.name,
     pickup_address: order.pickupLocation.address,
     pickup_lat: order.pickupLocation.lat,
     pickup_lng: order.pickupLocation.lng,
-    delivery_label: order.deliveryLocation.label || 'HOME ADDRESS',
-    delivery_address: order.deliveryLocation.address,
-    delivery_landmark: order.deliveryLocation.landmark || '',
-    delivery_lat: order.deliveryLocation.lat,
-    delivery_lng: order.deliveryLocation.lng,
+    delivery_label: order.deliveryLocation?.label || 'CUSTOMER LOCATION',
+    delivery_address: order.deliveryLocation?.address || '',
+    delivery_landmark: order.deliveryLocation?.landmark || '',
+    delivery_lat: order.deliveryLocation?.lat ?? null,
+    delivery_lng: order.deliveryLocation?.lng ?? null,
     order_amount: order.orderAmount,
     delivery_fee: order.deliveryFee ?? 45,
     payment_method: order.paymentMethod || 'Paid Online',
     payment_status: order.paymentStatus || 'paid',
     pickup_code: order.pickupCode,
-    delivery_otp: order.deliveryOtp,
-    distance_km: order.distanceKm ?? 3.2,
-    eta_minutes: order.etaMinutes ?? 12,
+    delivery_otp: order.deliveryOtp || '',
+    distance_km: order.distanceKm ?? 0,
+    eta_minutes: order.etaMinutes ?? 0,
     assigned_at: order.assignedAt ? new Date(order.assignedAt).toISOString() : null,
     picked_up_at: order.pickedUpAt ? new Date(order.pickedUpAt).toISOString() : null,
     delivered_at: order.deliveredAt ? new Date(order.deliveredAt).toISOString() : null,
@@ -141,10 +152,13 @@ export const supabaseStore = {
         email: payload.email || '',
         avatar_url: payload.avatarUrl || '',
         is_online: payload.isOnline ?? true,
+        total_deliveries: payload.totalDeliveries ?? 0,
         vehicle_type: payload.vehicle?.type || 'Two-wheeler',
         vehicle_number: payload.vehicle?.number || 'KL 01 AB 1234',
         vehicle_model: payload.vehicle?.model || 'Honda Activa 6G',
         documents: payload.documents || [],
+        role: payload.role === 'admin' ? 'admin' : 'driver',
+        bot_state: payload.botState && typeof payload.botState === 'object' ? payload.botState : {},
         ...(payload.telegramId ? { telegram_id: String(payload.telegramId) } : {}),
         ...(payload.telegramUsername ? { telegram_username: payload.telegramUsername } : {}),
         ...(payload.telegramChatId ? { telegram_chat_id: String(payload.telegramChatId) } : {}),
@@ -153,6 +167,58 @@ export const supabaseStore = {
       .single();
     throwIfError(error);
     return mapDriverRow(data);
+  },
+
+  async setDriverRole(id, role) {
+    if (!UUID_REGEX.test(String(id || ''))) return null;
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .update({ role: role === 'admin' ? 'admin' : 'driver' })
+      .eq('id', id)
+      .select('*')
+      .single();
+    throwIfError(error);
+    return mapDriverRow(data);
+  },
+
+  async updateDriverBotState(id, botState = {}) {
+    if (!UUID_REGEX.test(String(id || ''))) return null;
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .update({ bot_state: botState && typeof botState === 'object' ? botState : {} })
+      .eq('id', id)
+      .select('*')
+      .single();
+    throwIfError(error);
+    return mapDriverRow(data);
+  },
+
+  async listOnlineTelegramDrivers() {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .select('*')
+      .neq('telegram_chat_id', '')
+      .eq('is_online', true);
+    throwIfError(error);
+    return (data || []).map((row) => mapDriverRow(row));
+  },
+
+  async listRecentOrders(limit = 15) {
+    const supabase = getSupabaseClient();
+    const { data: orders, error } = await supabase
+      .from('sd_orders')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    throwIfError(error);
+    const itemsMap = await fetchOrderItemsMap(
+      supabase,
+      (orders || []).map((o) => o.id)
+    );
+    return (orders || []).map((row) => mapOrderRow(row, itemsMap.get(row.id) || []));
   },
 
   async saveDriverOtp(id, otpCode, otpExpiresAt) {
@@ -245,202 +311,258 @@ export const supabaseStore = {
     return mapDriverRow(data);
   },
 
-  async seedDriverWorkspace(driver) {
+  async seedDriverWorkspace() {
+    return null;
+  },
+
+  async findCustomerByCode(customerCode) {
+    const cleanCode = normalizeCustomerCode(customerCode);
+    if (!cleanCode) return null;
     const supabase = getSupabaseClient();
-    const driverId = driver._id || driver.id;
-    const { count, error: cntErr } = await supabase
-      .from('sd_orders')
-      .select('*', { count: 'exact', head: true })
-      .eq('driver_id', driverId);
-    throwIfError(cntErr);
-    if ((count || 0) > 0) return;
+    const { data, error } = await supabase
+      .from('sd_customers')
+      .select('*')
+      .eq('customer_code', cleanCode)
+      .maybeSingle();
+    throwIfError(error);
+    return mapCustomerRow(data);
+  },
 
-    const { orders, availableOrder, extraEarnings, daysAgo } = buildSeedDataset();
+  async listCustomers() {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_customers')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(200);
+    throwIfError(error);
+    return (data || []).map(mapCustomerRow);
+  },
 
-    const { data: insertedOrders, error: ordErr } = await supabase
-      .from('sd_orders')
-      .insert(orders.map((o) => toOrderInsertRow(o, driverId)))
-      .select('*');
-    throwIfError(ordErr);
+  async upsertCustomerLocation({
+    customerCode,
+    name = '',
+    phone = '',
+    savedAddress = '',
+    savedLandmark = '',
+    savedLat = null,
+    savedLng = null,
+    locationLink = '',
+    locationSavedBy = null,
+  }) {
+    const cleanCode = normalizeCustomerCode(customerCode);
+    if (!cleanCode) return null;
 
-    const itemsRows = [];
-    (insertedOrders || []).forEach((row) => {
-      const template = orders.find((o) => o.orderNumber === row.order_number);
-      (template?.items || []).forEach((item) => {
-        itemsRows.push({
-          order_id: row.id,
-          name: item.name,
-          quantity: item.quantity,
-          price: item.price,
-        });
-      });
-    });
-    if (itemsRows.length) {
-      const { error: itemErr } = await supabase.from('sd_order_items').insert(itemsRows);
-      throwIfError(itemErr);
-    }
+    const supabase = getSupabaseClient();
+    const existing = await this.findCustomerByCode(cleanCode);
+    const hasCoords =
+      savedLat !== undefined &&
+      savedLat !== null &&
+      savedLng !== undefined &&
+      savedLng !== null &&
+      Number.isFinite(Number(savedLat)) &&
+      Number.isFinite(Number(savedLng));
 
-    const { count: availCount, error: availCntErr } = await supabase
-      .from('sd_orders')
-      .select('*', { count: 'exact', head: true })
-      .eq('status', 'available');
-    throwIfError(availCntErr);
-
-    if ((availCount || 0) === 0) {
-      const { data: availRow, error: availErr } = await supabase
-        .from('sd_orders')
-        .insert(toOrderInsertRow(availableOrder, null))
+    if (!existing) {
+      const { data, error } = await supabase
+        .from('sd_customers')
+        .insert({
+          customer_code: cleanCode,
+          name: String(name || '').trim(),
+          phone: String(phone || '').trim(),
+          saved_address: String(savedAddress || '').trim(),
+          saved_landmark: String(savedLandmark || '').trim(),
+          saved_lat: hasCoords ? Number(savedLat) : null,
+          saved_lng: hasCoords ? Number(savedLng) : null,
+          location_link: String(locationLink || '').trim(),
+          location_saved_by: UUID_REGEX.test(String(locationSavedBy || '')) ? locationSavedBy : null,
+        })
         .select('*')
         .single();
-      throwIfError(availErr);
-      if (availRow && availableOrder.items?.length) {
-        await supabase.from('sd_order_items').insert(
-          availableOrder.items.map((item) => ({
-            order_id: availRow.id,
+      throwIfError(error);
+      return mapCustomerRow(data);
+    }
+
+    const patch = {};
+    if (String(name || '').trim()) patch.name = String(name).trim();
+    if (String(phone || '').trim()) patch.phone = String(phone).trim();
+    if (hasCoords) {
+      patch.saved_lat = Number(savedLat);
+      patch.saved_lng = Number(savedLng);
+    }
+    if (String(savedAddress || '').trim()) patch.saved_address = String(savedAddress).trim();
+    if (String(savedLandmark || '').trim()) patch.saved_landmark = String(savedLandmark).trim();
+    if (String(locationLink || '').trim()) patch.location_link = String(locationLink).trim();
+    if ((hasCoords || String(savedAddress || '').trim()) && UUID_REGEX.test(String(locationSavedBy || ''))) {
+      patch.location_saved_by = locationSavedBy;
+    }
+
+    if (Object.keys(patch).length === 0) return existing;
+
+    const { data, error } = await supabase
+      .from('sd_customers')
+      .update(patch)
+      .eq('id', existing.id)
+      .select('*')
+      .single();
+    throwIfError(error);
+    return mapCustomerRow(data);
+  },
+
+  async createOrderFromAdmin(payload) {
+    const supabase = getSupabaseClient();
+    const { data: numRows, error: numErr } = await supabase
+      .from('sd_orders')
+      .select('order_number')
+      .order('created_at', { ascending: false })
+      .limit(200);
+    throwIfError(numErr);
+
+    const existingNumbers = (numRows || []).map((r) => r.order_number);
+    const cleanCode = normalizeCustomerCode(payload.customerCode || '');
+    let customerRecord = cleanCode ? await this.findCustomerByCode(cleanCode) : null;
+    const incomingLoc = normalizeLocationPayload(payload.deliveryLocation);
+
+    let effectiveDeliveryLocation = payload.deliveryLocation || {};
+    let locationPending = payload.locationPending;
+
+    if (!incomingLoc.hasCoords && !incomingLoc.address && customerRecord) {
+      if (customerRecord.savedLat != null && customerRecord.savedLng != null) {
+        effectiveDeliveryLocation = {
+          label: 'SAVED CUSTOMER ADDRESS',
+          address:
+            customerRecord.savedAddress ||
+            `Saved Location (${customerRecord.savedLat.toFixed(5)}, ${customerRecord.savedLng.toFixed(5)})`,
+          landmark: customerRecord.savedLandmark || 'From saved customer directory',
+          lat: customerRecord.savedLat,
+          lng: customerRecord.savedLng,
+        };
+        locationPending = false;
+      } else if (customerRecord.savedAddress) {
+        effectiveDeliveryLocation = {
+          label: 'SAVED CUSTOMER ADDRESS',
+          address: customerRecord.savedAddress,
+          landmark: customerRecord.savedLandmark || '',
+          lat: null,
+          lng: null,
+        };
+        locationPending = true;
+      }
+    }
+
+    if (cleanCode) {
+      customerRecord = await this.upsertCustomerLocation({
+        customerCode: cleanCode,
+        name: payload.customerName || customerRecord?.name || '',
+        phone: payload.customerPhone || customerRecord?.phone || '',
+        savedAddress: incomingLoc.address || '',
+        savedLandmark: incomingLoc.landmark || '',
+        savedLat: incomingLoc.lat,
+        savedLng: incomingLoc.lng,
+        locationLink: incomingLoc.locationLink || '',
+        locationSavedBy: payload.createdBy || null,
+      });
+    }
+
+    const orderData = formatAdminOrderData(
+      {
+        ...payload,
+        customerCode: cleanCode,
+        customerId: customerRecord?.id || null,
+        customerName: payload.customerName || customerRecord?.name || '',
+        customerPhone: payload.customerPhone || customerRecord?.phone || '',
+        deliveryLocation: effectiveDeliveryLocation,
+        locationPending,
+      },
+      existingNumbers
+    );
+
+    const { data: insertedOrder, error: insErr } = await supabase
+      .from('sd_orders')
+      .insert(toOrderInsertRow(orderData, null))
+      .select('*')
+      .single();
+    throwIfError(insErr);
+
+    let insertedItems = [];
+    if (orderData.items.length > 0) {
+      const { data: itemRows, error: itemErr } = await supabase
+        .from('sd_order_items')
+        .insert(
+          orderData.items.map((item) => ({
+            order_id: insertedOrder.id,
             name: item.name,
             quantity: item.quantity,
             price: item.price,
           }))
-        );
-      }
+        )
+        .select('*');
+      throwIfError(itemErr);
+      insertedItems = itemRows || [];
     }
 
-    const deliveries = (insertedOrders || [])
-      .filter((o) => o.status !== 'cancelled')
-      .map((o) => ({
-        order_id: o.id,
-        driver_id: driverId,
-        status: o.status === 'delivered' ? 'completed' : 'assigned',
-        checklist_confirmed: o.status === 'delivered',
-        pickup_confirmed_at: o.status === 'delivered' ? o.picked_up_at : null,
-        otp_verified: o.status === 'delivered',
-        otp_verified_at: o.status === 'delivered' ? o.delivered_at : null,
-        completed_at: o.status === 'delivered' ? o.delivered_at : null,
-      }));
-    if (deliveries.length) {
-      const { error: delErr } = await supabase.from('sd_deliveries').insert(deliveries);
-      throwIfError(delErr);
+    return mapOrderRow(insertedOrder, insertedItems);
+  },
+
+  async updateOrderLocation(orderId, actorDriver, locationPayload) {
+    const supabase = getSupabaseClient();
+    const actorId = actorDriver?._id || actorDriver?.id || actorDriver;
+    const isAdmin = actorDriver?.role === 'admin';
+    const order = await this.getOrderByIdOrNumber(orderId, actorId, { isAdmin });
+
+    const loc = normalizeLocationPayload(locationPayload);
+    const pickup = order.pickupLocation || getDefaultPickupLocation();
+    const finalLat = loc.hasCoords ? loc.lat : order.deliveryLocation?.lat ?? null;
+    const finalLng = loc.hasCoords ? loc.lng : order.deliveryLocation?.lng ?? null;
+    const hasCoordsNow = finalLat != null && finalLng != null;
+    const finalAddress =
+      loc.address ||
+      (loc.hasCoords
+        ? `Pinned Location (${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)})`
+        : order.deliveryLocation?.address || '');
+    const finalLandmark =
+      loc.landmark ||
+      (loc.hasCoords ? 'Captured at delivery destination' : order.deliveryLocation?.landmark || '');
+
+    const { distanceKm, etaMinutes } = computeRouteMetrics(pickup, finalLat, finalLng);
+
+    let customerId = order.customerId || null;
+    if (order.customerCode && (loc.hasCoords || loc.address || loc.locationLink)) {
+      const savedCustomer = await this.upsertCustomerLocation({
+        customerCode: order.customerCode,
+        name: order.customerName,
+        phone: order.customerPhone,
+        savedAddress: finalAddress,
+        savedLandmark: finalLandmark,
+        savedLat: finalLat,
+        savedLng: finalLng,
+        locationLink:
+          loc.locationLink ||
+          (hasCoordsNow ? `https://www.google.com/maps?q=${finalLat},${finalLng}` : ''),
+        locationSavedBy: actorId,
+      });
+      if (savedCustomer) customerId = savedCustomer.id;
     }
 
-    const byNum = new Map((insertedOrders || []).map((o) => [o.order_number, o]));
-    const ord1023 = byNum.get('1023');
-    const ord1022 = byNum.get('1022');
-    const ord1021 = byNum.get('1021');
-    const ord1019 = byNum.get('1019');
-    const ord1024 = byNum.get('1024');
+    const { data: updated, error } = await supabase
+      .from('sd_orders')
+      .update({
+        delivery_address: finalAddress,
+        delivery_landmark: finalLandmark,
+        delivery_lat: finalLat,
+        delivery_lng: finalLng,
+        location_pending: !hasCoordsNow,
+        distance_km: distanceKm,
+        eta_minutes: etaMinutes,
+        customer_id: customerId,
+      })
+      .eq('id', order.id)
+      .select('*')
+      .single();
+    throwIfError(error);
 
-    await supabase.from('sd_earnings').insert([
-      {
-        driver_id: driverId,
-        order_id: ord1023?.id || null,
-        order_number: '1023',
-        amount: 45,
-        bonus_amount: 0,
-        total_amount: 45,
-        earned_at: ord1023?.delivered_at || new Date().toISOString(),
-      },
-      {
-        driver_id: driverId,
-        order_id: ord1022?.id || null,
-        order_number: '1022',
-        amount: 40,
-        bonus_amount: 0,
-        total_amount: 40,
-        earned_at: ord1022?.delivered_at || new Date().toISOString(),
-      },
-      {
-        driver_id: driverId,
-        order_id: ord1021?.id || null,
-        order_number: '1021',
-        amount: 55,
-        bonus_amount: 525,
-        total_amount: 580,
-        earned_at: daysAgo(1).toISOString(),
-      },
-      {
-        driver_id: driverId,
-        order_id: ord1019?.id || null,
-        order_number: '1019',
-        amount: 45,
-        bonus_amount: 500,
-        total_amount: 545,
-        earned_at: daysAgo(2).toISOString(),
-      },
-      ...extraEarnings.map((e) => ({
-        driver_id: driverId,
-        order_number: e.orderNumber,
-        amount: e.amount,
-        bonus_amount: e.bonusAmount,
-        total_amount: e.totalAmount,
-        earned_at: e.earnedAt.toISOString(),
-      })),
-    ]);
-
-    await supabase.from('sd_transactions').insert([
-      {
-        driver_id: driverId,
-        title: 'Dec 18 · Weekly payout',
-        type: 'payout',
-        amount: 1850,
-        status: 'completed',
-        reference: 'UTR849201442',
-      },
-      {
-        driver_id: driverId,
-        title: 'Dec 11 · Weekly payout',
-        type: 'payout',
-        amount: 1390,
-        status: 'completed',
-        reference: 'UTR774190331',
-      },
-      {
-        driver_id: driverId,
-        order_id: ord1023?.id || null,
-        title: 'Order #1023 · Delivery earning',
-        type: 'earning',
-        amount: 45,
-        status: 'completed',
-        reference: 'ORD-1023',
-      },
-      {
-        driver_id: driverId,
-        order_id: ord1022?.id || null,
-        title: 'Order #1022 · Delivery earning',
-        type: 'earning',
-        amount: 40,
-        status: 'completed',
-        reference: 'ORD-1022',
-      },
-    ]);
-
-    await supabase.from('sd_notifications').insert([
-      {
-        driver_id: driverId,
-        type: 'order',
-        title: 'New order assigned',
-        message: 'Order #1024 is ready for pickup',
-        order_id: ord1024?.id || null,
-        time_label: '10:15 AM',
-        is_read: false,
-      },
-      {
-        driver_id: driverId,
-        type: 'delivery',
-        title: 'Delivery completed',
-        message: 'Order #1023 was delivered',
-        order_id: ord1023?.id || null,
-        time_label: '09:42 AM',
-        is_read: false,
-      },
-      {
-        driver_id: driverId,
-        type: 'payment',
-        title: 'Payout processed',
-        message: 'Your weekly payout is on its way',
-        time_label: 'Yesterday',
-        is_read: true,
-      },
-    ]);
+    const itemsMap = await fetchOrderItemsMap(supabase, [updated.id]);
+    return mapOrderRow(updated, itemsMap.get(updated.id) || []);
   },
 
   async getAvailableOrders(driverId) {
@@ -485,7 +607,7 @@ export const supabaseStore = {
     return (orders || []).map((row) => mapOrderRow(row, itemsMap.get(row.id) || []));
   },
 
-  async getOrderByIdOrNumber(id, driverId) {
+  async getOrderByIdOrNumber(id, driverId, { isAdmin = false } = {}) {
     const supabase = getSupabaseClient();
     let orderRow = null;
 
@@ -494,19 +616,22 @@ export const supabaseStore = {
       throwIfError(error);
       orderRow = data;
     } else {
-      const { data, error } = await supabase
-        .from('sd_orders')
-        .select('*')
-        .eq('order_number', String(id))
-        .or(`driver_id.eq.${driverId},status.eq.available`)
-        .limit(1)
-        .maybeSingle();
+      let q = supabase.from('sd_orders').select('*').eq('order_number', String(id));
+      if (!isAdmin) {
+        q = q.or(`driver_id.eq.${driverId},status.eq.available`);
+      }
+      const { data, error } = await q.limit(1).maybeSingle();
       throwIfError(error);
       orderRow = data;
     }
 
     if (!orderRow) throw httpError(404, 'Order not found');
-    if (orderRow.status !== 'available' && orderRow.driver_id && orderRow.driver_id !== driverId) {
+    if (
+      !isAdmin &&
+      orderRow.status !== 'available' &&
+      orderRow.driver_id &&
+      orderRow.driver_id !== driverId
+    ) {
       throw httpError(403, 'You are not authorized to access this order');
     }
 
@@ -632,53 +757,11 @@ export const supabaseStore = {
     };
   },
 
-  async verifyDeliveryOtp(id, driverId, otp) {
-    if (!UUID_REGEX.test(String(id || ''))) throw httpError(400, 'Invalid order ID');
-    const supabase = getSupabaseClient();
-
-    const { data: orderRow, error: ordErr } = await supabase
-      .from('sd_orders')
-      .select('*')
-      .eq('id', id)
-      .eq('driver_id', driverId)
-      .maybeSingle();
-    throwIfError(ordErr);
-    if (!orderRow) throw httpError(404, 'Assigned order not found');
-
-    if (!['picked_up', 'in_transit'].includes(orderRow.status)) {
-      throw httpError(400, 'Order pickup must be confirmed before verifying delivery OTP.');
-    }
-
-    const { data: deliveryRow, error: delErr } = await supabase
-      .from('sd_deliveries')
-      .select('*')
-      .eq('order_id', id)
-      .eq('driver_id', driverId)
-      .maybeSingle();
-    throwIfError(delErr);
-
-    if (!deliveryRow || !deliveryRow.pickup_confirmed_at) {
-      throw httpError(400, 'Pickup confirmation record missing. Please confirm pickup first.');
-    }
-
-    if (orderRow.delivery_otp !== otp) {
-      throw httpError(400, 'Invalid delivery OTP. Please ask the customer to verify the 4-digit code.');
-    }
-
-    const { error: updErr } = await supabase
-      .from('sd_deliveries')
-      .update({
-        otp_verified: true,
-        otp_verified_at: new Date().toISOString(),
-        status: 'verified',
-      })
-      .eq('id', deliveryRow.id);
-    throwIfError(updErr);
-
-    return { verified: true };
+  async verifyDeliveryOtp() {
+    return { verified: true, skipped: true };
   },
 
-  async completeDelivery(id, driverId, proofPhoto = '') {
+  async completeDelivery(id, driverId, proofPhoto = '', locationPayload = null) {
     if (!UUID_REGEX.test(String(id || ''))) throw httpError(400, 'Invalid order ID');
     const supabase = getSupabaseClient();
 
@@ -691,10 +774,26 @@ export const supabaseStore = {
         })
       : String(proofPhoto || '');
 
-    const { data, error } = await supabase.rpc('sd_complete_delivery_tx', {
+    const loc = normalizeLocationPayload(locationPayload);
+    if (!loc.hasCoords && (loc.address || loc.landmark || loc.locationLink)) {
+      await this.updateOrderLocation(id, { _id: driverId, id: driverId }, loc);
+    }
+
+    const rpcLocation = loc.hasCoords
+      ? {
+          lat: loc.lat,
+          lng: loc.lng,
+          address: loc.address,
+          landmark: loc.landmark,
+          locationLink: loc.locationLink,
+        }
+      : null;
+
+    const { data, error } = await supabase.rpc('sd_complete_delivery_v2_tx', {
       p_order_id: id,
       p_driver_id: driverId,
       p_proof_photo_url: proofUrl,
+      p_location: rpcLocation,
     });
     throwIfError(error, 400);
 

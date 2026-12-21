@@ -52,3 +52,15 @@ export function verifyTelegramInitData(initData, botToken, maxAgeSeconds = 86400
     return null;
   }
 }
+
+export function getConfiguredAdminTelegramIds() {
+  return String(process.env.TELEGRAM_ADMIN_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
+
+export function isConfiguredAdminTelegramId(telegramId) {
+  if (!telegramId) return false;
+  return getConfiguredAdminTelegramIds().includes(String(telegramId).trim());
+}

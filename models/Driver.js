@@ -33,13 +33,15 @@ const driverSchema = new mongoose.Schema(
       language: { type: String, default: 'English' },
     },
     rating: { type: Number, default: 4.9 },
-    totalDeliveries: { type: Number, default: 72 },
+    totalDeliveries: { type: Number, default: 0 },
     otpCode: { type: String, default: null },
     otpExpiresAt: { type: Date, default: null },
     tokenVersion: { type: Number, default: 0 },
     telegramId: { type: String, unique: true, sparse: true, index: true },
     telegramUsername: { type: String, default: '' },
     telegramChatId: { type: String, default: '' },
+    role: { type: String, enum: ['admin', 'driver'], default: 'driver' },
+    botState: { type: mongoose.Schema.Types.Mixed, default: {} },
   },
   { timestamps: true }
 );

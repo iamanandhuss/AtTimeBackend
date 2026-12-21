@@ -1,3 +1,4 @@
+import { resolveIncomingLocation } from '../services/locationParser.js';
 import { emitToDriver } from '../services/socketService.js';
 import { getStore } from '../services/store/index.js';
 import { notifyDriverTelegram } from '../services/telegramBotService.js';
@@ -15,7 +16,7 @@ export async function confirmPickup(req, res, next) {
     }
     notifyDriverTelegram(
       req.driver._id,
-      `📦 <b>Pickup Confirmed · Order #${order.orderNumber}</b>\nHead to: ${order.deliveryLocation?.address}\nCustomer: ${order.customerName} (${order.customerPhone})`
+      `📦 <b>Pickup Confirmed · Order #${order.orderNumber}</b>\nHead to: ${order.deliveryLocation?.address || 'Customer destination'}\nCustomer: ${order.customerName}${order.customerPhone ? ` (${order.customerPhone})` : ''}`
     );
     return res.json({ message: 'Pickup confirmed', order });
   } catch (err) {
@@ -23,25 +24,25 @@ export async function confirmPickup(req, res, next) {
   }
 }
 
-export async function verifyDeliveryOtp(req, res, next) {
-  try {
-    const otp = String(req.body?.otp || '').replace(/\D/g, '');
-    if (otp.length !== 4) {
-      return res.status(400).json({ message: '4-digit delivery OTP is required' });
-    }
-    const result = await getStore().verifyDeliveryOtp(req.params.id, req.driver._id, otp);
-    return res.json({ message: 'Delivery OTP verified', verified: result.verified });
-  } catch (err) {
-    return next(err);
-  }
+export async function verifyDeliveryOtp(_req, res) {
+  return res.json({
+    message: 'Customer delivery OTP is no longer required',
+    verified: true,
+    skipped: true,
+  });
 }
 
 export async function completeDelivery(req, res, next) {
   try {
+    const resolvedLocation = req.body?.deliveryLocation
+      ? await resolveIncomingLocation(req.body.deliveryLocation)
+      : null;
+
     const { order, delivery, earning, notification, summary } = await getStore().completeDelivery(
       req.params.id,
       req.driver._id,
-      req.body?.proofPhoto || ''
+      req.body?.proofPhoto || '',
+      resolvedLocation
     );
 
     emitToDriver(req.driver._id, 'order:updated', order);
@@ -50,7 +51,7 @@ export async function completeDelivery(req, res, next) {
 
     notifyDriverTelegram(
       req.driver._id,
-      `🎉 <b>Order #${order.orderNumber} Delivered!</b>\nEarned: <b>+₹${Number(earning || 45).toFixed(2)}</b>\nToday's Total: ₹${Number(summary?.today || earning || 45).toFixed(2)}`
+      `🎉 <b>Order #${order.orderNumber} Delivered!</b>\nEarned: <b>+₹${Number(earning || 45).toFixed(2)}</b>${order.customerCode ? `\nCustomer Code: <code>${order.customerCode}</code>` : ''}\nToday's Total: ₹${Number(summary?.today || earning || 45).toFixed(2)}`
     );
 
     return res.json({

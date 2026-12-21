@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import Customer from '../../models/Customer.js';
 import Driver from '../../models/Driver.js';
 import Order from '../../models/Order.js';
 import Delivery from '../../models/Delivery.js';
@@ -6,8 +7,15 @@ import Earnings from '../../models/Earnings.js';
 import Transaction from '../../models/Transaction.js';
 import Notification from '../../models/Notification.js';
 import SupportTicket from '../../models/SupportTicket.js';
+import { normalizeCustomerCode } from '../billParserService.js';
 import { buildEarningsSummary } from '../earningsService.js';
 import { seedDriverWorkspaceIfEmpty } from '../seedService.js';
+import {
+  computeRouteMetrics,
+  formatAdminOrderData,
+  getDefaultPickupLocation,
+  normalizeLocationPayload,
+} from './orderHelpers.js';
 
 function httpError(statusCode, message) {
   const err = new Error(message);
@@ -50,8 +58,48 @@ export const mongoStore = {
   },
 
   async createDriver(payload) {
-    const doc = await Driver.create(payload);
+    const doc = await Driver.create({
+      ...payload,
+      totalDeliveries: payload.totalDeliveries ?? 0,
+      role: payload.role === 'admin' ? 'admin' : 'driver',
+      botState: payload.botState && typeof payload.botState === 'object' ? payload.botState : {},
+    });
     return doc.toObject();
+  },
+
+  async setDriverRole(id, role) {
+    if (!mongoose.Types.ObjectId.isValid(id)) return null;
+    return Driver.findByIdAndUpdate(
+      id,
+      { role: role === 'admin' ? 'admin' : 'driver' },
+      { new: true }
+    )
+      .select('-otpCode -otpExpiresAt')
+      .lean();
+  },
+
+  async updateDriverBotState(id, botState = {}) {
+    if (!mongoose.Types.ObjectId.isValid(id)) return null;
+    return Driver.findByIdAndUpdate(
+      id,
+      { botState: botState && typeof botState === 'object' ? botState : {} },
+      { new: true }
+    )
+      .select('-otpCode -otpExpiresAt')
+      .lean();
+  },
+
+  async listOnlineTelegramDrivers() {
+    return Driver.find({
+      isOnline: true,
+      telegramChatId: { $exists: true, $ne: '' },
+    })
+      .select('-otpCode -otpExpiresAt')
+      .lean();
+  },
+
+  async listRecentOrders(limit = 15) {
+    return Order.find({}).sort({ createdAt: -1 }).limit(limit).lean();
   },
 
   async saveDriverOtp(id, otpCode, otpExpiresAt) {
@@ -113,6 +161,196 @@ export const mongoStore = {
     return seedDriverWorkspaceIfEmpty(driver);
   },
 
+  async findCustomerByCode(customerCode) {
+    const cleanCode = normalizeCustomerCode(customerCode);
+    if (!cleanCode) return null;
+    return Customer.findOne({ customerCode: cleanCode }).lean();
+  },
+
+  async listCustomers() {
+    return Customer.find({}).sort({ updatedAt: -1 }).limit(200).lean();
+  },
+
+  async upsertCustomerLocation({
+    customerCode,
+    name = '',
+    phone = '',
+    savedAddress = '',
+    savedLandmark = '',
+    savedLat = null,
+    savedLng = null,
+    locationLink = '',
+    locationSavedBy = null,
+  }) {
+    const cleanCode = normalizeCustomerCode(customerCode);
+    if (!cleanCode) return null;
+
+    const existing = await Customer.findOne({ customerCode: cleanCode });
+    const hasCoords =
+      savedLat !== undefined &&
+      savedLat !== null &&
+      savedLng !== undefined &&
+      savedLng !== null &&
+      Number.isFinite(Number(savedLat)) &&
+      Number.isFinite(Number(savedLng));
+
+    if (!existing) {
+      const created = await Customer.create({
+        customerCode: cleanCode,
+        name: String(name || '').trim(),
+        phone: String(phone || '').trim(),
+        savedAddress: String(savedAddress || '').trim(),
+        savedLandmark: String(savedLandmark || '').trim(),
+        savedLat: hasCoords ? Number(savedLat) : null,
+        savedLng: hasCoords ? Number(savedLng) : null,
+        locationLink: String(locationLink || '').trim(),
+        locationSavedBy: mongoose.Types.ObjectId.isValid(locationSavedBy) ? locationSavedBy : null,
+      });
+      return created.toObject();
+    }
+
+    if (String(name || '').trim()) existing.name = String(name).trim();
+    if (String(phone || '').trim()) existing.phone = String(phone).trim();
+    if (hasCoords) {
+      existing.savedLat = Number(savedLat);
+      existing.savedLng = Number(savedLng);
+    }
+    if (String(savedAddress || '').trim()) existing.savedAddress = String(savedAddress).trim();
+    if (String(savedLandmark || '').trim()) existing.savedLandmark = String(savedLandmark).trim();
+    if (String(locationLink || '').trim()) existing.locationLink = String(locationLink).trim();
+    if ((hasCoords || String(savedAddress || '').trim()) && mongoose.Types.ObjectId.isValid(locationSavedBy)) {
+      existing.locationSavedBy = locationSavedBy;
+    }
+
+    await existing.save();
+    return existing.toObject();
+  },
+
+  async createOrderFromAdmin(payload) {
+    const recent = await Order.find({}, { orderNumber: 1 }).sort({ createdAt: -1 }).limit(200).lean();
+    const existingNumbers = recent.map((r) => r.orderNumber);
+    const cleanCode = normalizeCustomerCode(payload.customerCode || '');
+    let customerRecord = cleanCode ? await this.findCustomerByCode(cleanCode) : null;
+    const incomingLoc = normalizeLocationPayload(payload.deliveryLocation);
+
+    let effectiveDeliveryLocation = payload.deliveryLocation || {};
+    let locationPending = payload.locationPending;
+
+    if (!incomingLoc.hasCoords && !incomingLoc.address && customerRecord) {
+      if (customerRecord.savedLat != null && customerRecord.savedLng != null) {
+        effectiveDeliveryLocation = {
+          label: 'SAVED CUSTOMER ADDRESS',
+          address:
+            customerRecord.savedAddress ||
+            `Saved Location (${customerRecord.savedLat.toFixed(5)}, ${customerRecord.savedLng.toFixed(5)})`,
+          landmark: customerRecord.savedLandmark || 'From saved customer directory',
+          lat: customerRecord.savedLat,
+          lng: customerRecord.savedLng,
+        };
+        locationPending = false;
+      } else if (customerRecord.savedAddress) {
+        effectiveDeliveryLocation = {
+          label: 'SAVED CUSTOMER ADDRESS',
+          address: customerRecord.savedAddress,
+          landmark: customerRecord.savedLandmark || '',
+          lat: null,
+          lng: null,
+        };
+        locationPending = true;
+      }
+    }
+
+    if (cleanCode) {
+      customerRecord = await this.upsertCustomerLocation({
+        customerCode: cleanCode,
+        name: payload.customerName || customerRecord?.name || '',
+        phone: payload.customerPhone || customerRecord?.phone || '',
+        savedAddress: incomingLoc.address || '',
+        savedLandmark: incomingLoc.landmark || '',
+        savedLat: incomingLoc.lat,
+        savedLng: incomingLoc.lng,
+        locationLink: incomingLoc.locationLink || '',
+        locationSavedBy: payload.createdBy || null,
+      });
+    }
+
+    const orderData = formatAdminOrderData(
+      {
+        ...payload,
+        customerCode: cleanCode,
+        customerId: customerRecord?._id || null,
+        customerName: payload.customerName || customerRecord?.name || '',
+        customerPhone: payload.customerPhone || customerRecord?.phone || '',
+        deliveryLocation: effectiveDeliveryLocation,
+        locationPending,
+      },
+      existingNumbers
+    );
+
+    const created = await Order.create(orderData);
+    return created.toObject();
+  },
+
+  async updateOrderLocation(orderId, actorDriver, locationPayload) {
+    const actorId = actorDriver?._id || actorDriver?.id || actorDriver;
+    const isAdmin = actorDriver?.role === 'admin';
+    const order = await this.getOrderByIdOrNumber(orderId, actorId, { isAdmin });
+
+    const loc = normalizeLocationPayload(locationPayload);
+    const pickup = order.pickupLocation || getDefaultPickupLocation();
+    const finalLat = loc.hasCoords ? loc.lat : order.deliveryLocation?.lat ?? null;
+    const finalLng = loc.hasCoords ? loc.lng : order.deliveryLocation?.lng ?? null;
+    const hasCoordsNow = finalLat != null && finalLng != null;
+    const finalAddress =
+      loc.address ||
+      (loc.hasCoords
+        ? `Pinned Location (${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)})`
+        : order.deliveryLocation?.address || '');
+    const finalLandmark =
+      loc.landmark ||
+      (loc.hasCoords ? 'Captured at delivery destination' : order.deliveryLocation?.landmark || '');
+
+    const { distanceKm, etaMinutes } = computeRouteMetrics(pickup, finalLat, finalLng);
+
+    let customerId = order.customerId || null;
+    if (order.customerCode && (loc.hasCoords || loc.address || loc.locationLink)) {
+      const savedCustomer = await this.upsertCustomerLocation({
+        customerCode: order.customerCode,
+        name: order.customerName,
+        phone: order.customerPhone,
+        savedAddress: finalAddress,
+        savedLandmark: finalLandmark,
+        savedLat: finalLat,
+        savedLng: finalLng,
+        locationLink:
+          loc.locationLink ||
+          (hasCoordsNow ? `https://www.google.com/maps?q=${finalLat},${finalLng}` : ''),
+        locationSavedBy: actorId,
+      });
+      if (savedCustomer) customerId = savedCustomer._id;
+    }
+
+    const updated = await Order.findByIdAndUpdate(
+      order._id,
+      {
+        deliveryLocation: {
+          label: order.deliveryLocation?.label || 'CUSTOMER LOCATION',
+          address: finalAddress,
+          landmark: finalLandmark,
+          lat: finalLat,
+          lng: finalLng,
+        },
+        locationPending: !hasCoordsNow,
+        distanceKm,
+        etaMinutes,
+        customerId,
+      },
+      { new: true }
+    ).lean();
+
+    return updated;
+  },
+
   async getAvailableOrders(driverId) {
     return Order.find({
       status: 'available',
@@ -132,18 +370,20 @@ export const mongoStore = {
     return Order.find(query).sort({ assignedAt: -1, createdAt: -1 }).lean();
   },
 
-  async getOrderByIdOrNumber(id, driverId) {
+  async getOrderByIdOrNumber(id, driverId, { isAdmin = false } = {}) {
     let order = null;
     if (mongoose.Types.ObjectId.isValid(id)) {
       order = await Order.findById(id).lean();
     } else {
-      order = await Order.findOne({
-        orderNumber: id,
-        $or: [{ driverId }, { status: 'available' }],
-      }).lean();
+      const query = { orderNumber: id };
+      if (!isAdmin) {
+        query.$or = [{ driverId }, { status: 'available' }];
+      }
+      order = await Order.findOne(query).lean();
     }
     if (!order) throw httpError(404, 'Order not found');
     if (
+      !isAdmin &&
       order.status !== 'available' &&
       order.driverId &&
       order.driverId.toString() !== driverId.toString()
@@ -244,35 +484,13 @@ export const mongoStore = {
     return { order: order.toObject(), notification: notification.toObject() };
   },
 
-  async verifyDeliveryOtp(id, driverId, otp) {
-    if (!mongoose.Types.ObjectId.isValid(id)) throw httpError(400, 'Invalid order ID');
-    const order = await Order.findOne({ _id: id, driverId });
-    if (!order) throw httpError(404, 'Assigned order not found');
-
-    if (!['picked_up', 'in_transit'].includes(order.status)) {
-      throw httpError(400, 'Order pickup must be confirmed before verifying delivery OTP.');
-    }
-
-    const delivery = await Delivery.findOne({ orderId: order._id, driverId });
-    if (!delivery || !delivery.pickupConfirmedAt) {
-      throw httpError(400, 'Pickup confirmation record missing. Please confirm pickup first.');
-    }
-
-    if (order.deliveryOtp !== otp) {
-      throw httpError(400, 'Invalid delivery OTP. Please ask the customer to verify the 4-digit code.');
-    }
-
-    delivery.otpVerified = true;
-    delivery.otpVerifiedAt = new Date();
-    delivery.status = 'verified';
-    await delivery.save();
-
-    return { verified: true };
+  async verifyDeliveryOtp() {
+    return { verified: true, skipped: true };
   },
 
-  async completeDelivery(id, driverId, proofPhoto = '') {
+  async completeDelivery(id, driverId, proofPhoto = '', locationPayload = null) {
     if (!mongoose.Types.ObjectId.isValid(id)) throw httpError(400, 'Invalid order ID');
-    const order = await Order.findOne({ _id: id, driverId });
+    let order = await Order.findOne({ _id: id, driverId });
     if (!order) throw httpError(404, 'Assigned order not found');
     if (order.status === 'delivered') throw httpError(400, 'Order has already been completed');
 
@@ -281,11 +499,14 @@ export const mongoStore = {
     }
 
     const delivery = await Delivery.findOne({ orderId: order._id, driverId });
-    if (!delivery || !delivery.pickupConfirmedAt || !delivery.otpVerified) {
-      throw httpError(
-        400,
-        'Pickup confirmation and customer OTP verification are required before completing delivery.'
-      );
+    if (!delivery || !delivery.pickupConfirmedAt) {
+      throw httpError(400, 'Pickup confirmation is required before completing delivery.');
+    }
+
+    const loc = normalizeLocationPayload(locationPayload);
+    if (loc.hasCoords || loc.address || loc.landmark || loc.locationLink) {
+      await this.updateOrderLocation(order._id.toString(), { _id: driverId, id: driverId }, loc);
+      order = await Order.findById(order._id);
     }
 
     const now = new Date();
