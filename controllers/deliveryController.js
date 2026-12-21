@@ -1,5 +1,6 @@
 import { emitToDriver } from '../services/socketService.js';
 import { getStore } from '../services/store/index.js';
+import { notifyDriverTelegram } from '../services/telegramBotService.js';
 
 export async function confirmPickup(req, res, next) {
   try {
@@ -12,6 +13,10 @@ export async function confirmPickup(req, res, next) {
     if (notification) {
       emitToDriver(req.driver._id, 'notification:new', notification);
     }
+    notifyDriverTelegram(
+      req.driver._id,
+      `📦 <b>Pickup Confirmed · Order #${order.orderNumber}</b>\nHead to: ${order.deliveryLocation?.address}\nCustomer: ${order.customerName} (${order.customerPhone})`
+    );
     return res.json({ message: 'Pickup confirmed', order });
   } catch (err) {
     return next(err);
@@ -42,6 +47,11 @@ export async function completeDelivery(req, res, next) {
     emitToDriver(req.driver._id, 'order:updated', order);
     if (notification) emitToDriver(req.driver._id, 'notification:new', notification);
     if (summary) emitToDriver(req.driver._id, 'earnings:updated', summary);
+
+    notifyDriverTelegram(
+      req.driver._id,
+      `🎉 <b>Order #${order.orderNumber} Delivered!</b>\nEarned: <b>+₹${Number(earning || 45).toFixed(2)}</b>\nToday's Total: ₹${Number(summary?.today || earning || 45).toFixed(2)}`
+    );
 
     return res.json({
       message: 'Delivery completed successfully',

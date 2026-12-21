@@ -92,6 +92,33 @@ export const supabaseStore = {
     return mapDriverRow(data, { includeSensitive: true });
   },
 
+  async findDriverByTelegramId(telegramId) {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .select('*')
+      .eq('telegram_id', String(telegramId))
+      .maybeSingle();
+    throwIfError(error);
+    return mapDriverRow(data);
+  },
+
+  async linkDriverTelegram(id, { telegramId, telegramUsername = '', telegramChatId = '' }) {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .update({
+        telegram_id: String(telegramId),
+        telegram_username: telegramUsername || '',
+        telegram_chat_id: String(telegramChatId || telegramId),
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+    throwIfError(error);
+    return mapDriverRow(data);
+  },
+
   async countDrivers() {
     const supabase = getSupabaseClient();
     const { count, error } = await supabase
@@ -118,6 +145,9 @@ export const supabaseStore = {
         vehicle_number: payload.vehicle?.number || 'KL 01 AB 1234',
         vehicle_model: payload.vehicle?.model || 'Honda Activa 6G',
         documents: payload.documents || [],
+        ...(payload.telegramId ? { telegram_id: String(payload.telegramId) } : {}),
+        ...(payload.telegramUsername ? { telegram_username: payload.telegramUsername } : {}),
+        ...(payload.telegramChatId ? { telegram_chat_id: String(payload.telegramChatId) } : {}),
       })
       .select('*')
       .single();

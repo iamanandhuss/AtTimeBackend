@@ -37,6 +37,9 @@ const driverSchema = new mongoose.Schema(
     otpCode: { type: String, default: null },
     otpExpiresAt: { type: Date, default: null },
     tokenVersion: { type: Number, default: 0 },
+    telegramId: { type: String, unique: true, sparse: true, index: true },
+    telegramUsername: { type: String, default: '' },
+    telegramChatId: { type: String, default: '' },
   },
   { timestamps: true }
 );

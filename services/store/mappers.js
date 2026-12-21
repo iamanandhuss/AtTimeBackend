@@ -21,6 +21,9 @@ export function mapDriverRow(row, { includeSensitive = false } = {}) {
     rating: Number(row.rating ?? 4.9),
     totalDeliveries: Number(row.total_deliveries ?? 0),
     tokenVersion: Number(row.token_version ?? 0),
+    telegramId: row.telegram_id || null,
+    telegramUsername: row.telegram_username || '',
+    telegramChatId: row.telegram_chat_id || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -2,6 +2,13 @@ import { dispatchSmsOtp, generateOtpCode, isDevOtpMode } from '../services/otpSe
 import { getStore } from '../services/store/index.js';
 import { signDriverToken } from '../utils/jwt.js';
 import { formatIndianPhone, normalizePhoneDigits } from '../utils/phone.js';
+import { verifyTelegramInitData } from '../utils/telegramAuth.js';
+
+const DEFAULT_DOCS = [
+  { name: 'Driving License', number: 'KL-01-20210045821', status: 'Verified' },
+  { name: 'Vehicle RC', number: 'KL 01 AB 1234', status: 'Verified' },
+  { name: 'Aadhaar KYC', number: 'XXXX XXXX 4821', status: 'Verified' },
+];
 
 export async function sendOtp(req, res, next) {
   try {
@@ -29,11 +36,7 @@ export async function sendOtp(req, res, next) {
           number: 'KL 01 AB 1234',
           model: 'Honda Activa 6G',
         },
-        documents: [
-          { name: 'Driving License', number: 'KL-01-20210045821', status: 'Verified' },
-          { name: 'Vehicle RC', number: 'KL 01 AB 1234', status: 'Verified' },
-          { name: 'Aadhaar KYC', number: 'XXXX XXXX 4821', status: 'Verified' },
-        ],
+        documents: DEFAULT_DOCS,
       });
     }
 
@@ -78,13 +81,108 @@ export async function verifyOtp(req, res, next) {
       return res.status(400).json({ message: 'Invalid verification code. Please check and retry.' });
     }
 
-    const safeDriver = await store.clearDriverOtp(driver._id);
+    let safeDriver = await store.clearDriverOtp(driver._id);
+
+    // If verified inside Telegram Mini App, link Telegram ID & chat ID for bot alerts
+    if (req.body?.initData && process.env.TELEGRAM_BOT_TOKEN) {
+      const verifiedTg = verifyTelegramInitData(req.body.initData, process.env.TELEGRAM_BOT_TOKEN);
+      if (verifiedTg?.user) {
+        const existingTgOwner = await store.findDriverByTelegramId(verifiedTg.user.id);
+        if (!existingTgOwner || existingTgOwner._id === safeDriver._id) {
+          safeDriver = await store.linkDriverTelegram(safeDriver._id, {
+            telegramId: verifiedTg.user.id,
+            telegramUsername: verifiedTg.user.username,
+            telegramChatId: verifiedTg.user.id,
+          });
+        }
+      }
+    }
+
     const token = signDriverToken(safeDriver);
 
     return res.json({
       message: 'Signed in successfully',
       token,
       driver: safeDriver,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function telegramLogin(req, res, next) {
+  try {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (!botToken) {
+      return res.status(503).json({ message: 'Telegram bot authentication is not configured.' });
+    }
+
+    const verified = verifyTelegramInitData(req.body?.initData, botToken);
+    if (!verified?.user) {
+      return res.status(401).json({ message: 'Invalid or expired Telegram WebApp signature.' });
+    }
+
+    const tgUser = verified.user;
+    const store = getStore();
+    let driver = await store.findDriverByTelegramId(tgUser.id);
+
+    const optionalDigits = normalizePhoneDigits(req.body?.phone);
+    if (!driver && optionalDigits.length === 10) {
+      const byPhone = await store.findDriverByPhoneDigits(optionalDigits);
+      if (byPhone && !byPhone.telegramId) {
+        driver = await store.linkDriverTelegram(byPhone._id, {
+          telegramId: tgUser.id,
+          telegramUsername: tgUser.username,
+          telegramChatId: tgUser.id,
+        });
+      }
+    }
+
+    if (!driver) {
+      const count = await store.countDrivers();
+      const fullName = [tgUser.firstName, tgUser.lastName].filter(Boolean).join(' ').trim() || 'SwiftDrop Partner';
+      const hasPhone = optionalDigits.length === 10;
+      driver = await store.createDriver({
+        partnerId: `DP-${2048 + count}`,
+        name: fullName,
+        firstName: tgUser.firstName || fullName.split(' ')[0],
+        phone: hasPhone
+          ? formatIndianPhone(optionalDigits)
+          : tgUser.username
+            ? `@${tgUser.username}`
+            : `TG-${tgUser.id}`,
+        phoneDigits: hasPhone ? optionalDigits : `tg_${tgUser.id}`,
+        email: '',
+        avatarUrl: tgUser.photoUrl || '',
+        isOnline: true,
+        vehicle: {
+          type: 'Two-wheeler',
+          number: 'KL 01 AB 1234',
+          model: 'Honda Activa 6G',
+        },
+        documents: DEFAULT_DOCS,
+        telegramId: tgUser.id,
+        telegramUsername: tgUser.username || '',
+        telegramChatId: tgUser.id,
+      });
+    } else if (
+      driver.telegramUsername !== (tgUser.username || '') ||
+      !driver.telegramChatId
+    ) {
+      driver = await store.linkDriverTelegram(driver._id, {
+        telegramId: tgUser.id,
+        telegramUsername: tgUser.username || '',
+        telegramChatId: driver.telegramChatId || tgUser.id,
+      });
+    }
+
+    await store.seedDriverWorkspace(driver);
+    const token = signDriverToken(driver);
+
+    return res.json({
+      message: 'Signed in via Telegram successfully',
+      token,
+      driver,
     });
   } catch (err) {
     return next(err);

@@ -10,6 +10,7 @@ import { connectDB } from './config/db.js';
 import { getActiveDbProvider, getSupabaseClient } from './config/supabase.js';
 import { errorHandler, notFound } from './middleware/errorMiddleware.js';
 import { setSocketIO } from './services/socketService.js';
+import { initTelegramBot, stopTelegramBot } from './services/telegramBotService.js';
 import { verifyDriverToken } from './utils/jwt.js';
 
 import authRoutes from './routes/authRoutes.js';
@@ -19,6 +20,7 @@ import deliveryRoutes from './routes/deliveryRoutes.js';
 import earningsRoutes from './routes/earningsRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import supportRoutes from './routes/supportRoutes.js';
+import telegramRoutes from './routes/telegramRoutes.js';
 
 dotenv.config();
 
@@ -106,6 +108,7 @@ app.use('/api/delivery', deliveryRoutes);
 app.use('/api/earnings', earningsRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/support', supportRoutes);
+app.use('/api/telegram', telegramRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
@@ -124,8 +127,18 @@ async function bootstrap() {
 
   server.listen(PORT, () => {
     console.log(`SwiftDrop backend server listening on http://localhost:${PORT}`);
+    initTelegramBot();
   });
 }
+
+process.on('SIGINT', () => {
+  stopTelegramBot();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  stopTelegramBot();
+  process.exit(0);
+});
 
 bootstrap().catch((err) => {
   console.error('Failed to start server:', err);

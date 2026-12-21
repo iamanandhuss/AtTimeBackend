@@ -1,5 +1,6 @@
 import { emitToDriver } from '../services/socketService.js';
 import { getStore } from '../services/store/index.js';
+import { notifyDriverTelegram } from '../services/telegramBotService.js';
 
 export async function getAvailableOrders(req, res, next) {
   try {
@@ -38,6 +39,10 @@ export async function acceptOrder(req, res, next) {
     if (notification) {
       emitToDriver(req.driver._id, 'notification:new', notification);
     }
+    notifyDriverTelegram(
+      req.driver._id,
+      `✅ <b>Order #${order.orderNumber} Accepted</b>\nPickup: ${order.pickupLocation?.name}\nDrop-off: ${order.deliveryLocation?.address}\nDelivery Fee: +₹${order.deliveryFee || 45}`
+    );
     return res.json({ message: 'Order accepted', order });
   } catch (err) {
     return next(err);

@@ -27,3 +27,11 @@ services:
         sync: false
       - key: ALLOW_VERCEL_PREVIEWS
         value: "true"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: WEBAPP_URL
+        sync: false
+      - key: TELEGRAM_WEBHOOK_URL
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true

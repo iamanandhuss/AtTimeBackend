@@ -27,6 +27,24 @@ export const mongoStore = {
     return Driver.findOne({ phoneDigits: digits }).lean();
   },
 
+  async findDriverByTelegramId(telegramId) {
+    return Driver.findOne({ telegramId: String(telegramId) }).select('-otpCode -otpExpiresAt').lean();
+  },
+
+  async linkDriverTelegram(id, { telegramId, telegramUsername = '', telegramChatId = '' }) {
+    return Driver.findByIdAndUpdate(
+      id,
+      {
+        telegramId: String(telegramId),
+        telegramUsername,
+        telegramChatId: String(telegramChatId || telegramId),
+      },
+      { new: true }
+    )
+      .select('-otpCode -otpExpiresAt')
+      .lean();
+  },
+
   async countDrivers() {
     return Driver.countDocuments();
   },
