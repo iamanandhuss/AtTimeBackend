@@ -68,6 +68,14 @@ export function generatePickupCode() {
   return String(Math.floor(100000 + Math.random() * 900000));
 }
 
+export function pickNextPartnerId(existingPartnerIds = []) {
+  const nums = existingPartnerIds
+    .map((p) => parseInt(String(p || '').replace(/\D/g, ''), 10))
+    .filter((n) => Number.isFinite(n) && n >= 2048);
+  const nextNum = nums.length > 0 ? Math.max(...nums) + 1 : 2048;
+  return `DP-${nextNum}`;
+}
+
 export function formatAdminOrderData(payload, existingOrderNumbers = []) {
   const numericExisting = existingOrderNumbers
     .map((n) => parseInt(String(n).replace(/\D/g, ''), 10))

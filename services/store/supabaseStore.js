@@ -7,6 +7,7 @@ import {
   formatAdminOrderData,
   getDefaultPickupLocation,
   normalizeLocationPayload,
+  pickNextPartnerId,
 } from './orderHelpers.js';
 import {
   mapCustomerRow,
@@ -137,6 +138,13 @@ export const supabaseStore = {
       .select('*', { count: 'exact', head: true });
     throwIfError(error);
     return count || 0;
+  },
+
+  async allocatePartnerId() {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.from('sd_drivers').select('partner_id');
+    throwIfError(error);
+    return pickNextPartnerId((data || []).map((r) => r.partner_id));
   },
 
   async createDriver(payload) {

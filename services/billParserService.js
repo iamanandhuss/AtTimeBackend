@@ -1,4 +1,4 @@
-import Tesseract from 'tesseract.js';
+import { createWorker } from 'tesseract.js';
 
 const IGNORE_ITEM_KEYWORDS =
   /\b(subtotal|sub total|grand total|net total|net amount|total payable|amount payable|total|gst|cgst|sgst|igst|tax|discount|round off|balance|cash|upi|change|invoice|bill no|bill date|date|time|phone|mob|mobile|tel|customer|name|thank you|visit again|gstin)\b/i;
@@ -228,14 +228,24 @@ export async function parseBillSlip({ imageBuffer = null, mimeType = 'image/jpeg
       return geminiResult;
     }
 
-    // Local OCR fallback via Tesseract.js
+    // Local OCR fallback via Tesseract.js (isolated worker with errorHandler so bad images never crash Express)
+    let worker = null;
     try {
-      const { data } = await Tesseract.recognize(imageBuffer, 'eng');
+      worker = await createWorker('eng', 1, {
+        errorHandler: (err) => {
+          console.warn('[Bill OCR Worker Warning]', err);
+        },
+      });
+      const { data } = await worker.recognize(imageBuffer);
       const ocrText = data?.text || '';
       return parseBillText(ocrText, caption);
     } catch (err) {
-      console.warn('[Bill OCR Warning]', err.message);
+      console.warn('[Bill OCR Warning]', err?.message || err);
       return parseBillText(rawText, caption);
+    } finally {
+      if (worker) {
+        await worker.terminate().catch(() => {});
+      }
     }
   }
 

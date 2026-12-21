@@ -22,6 +22,33 @@ function getHttpsWebAppUrl() {
   return url.startsWith('https://') ? url : '';
 }
 
+function resolveWebhookBaseUrl() {
+  const renderExternalUrl = String(process.env.RENDER_EXTERNAL_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const webAppUrl = getHttpsWebAppUrl();
+  let raw = String(process.env.TELEGRAM_WEBHOOK_URL || '').trim().replace(/\/+$/, '');
+  raw = raw.replace(/\/api\/telegram\/webhook$/i, '');
+
+  const pointsToFrontend =
+    raw &&
+    ((webAppUrl && raw.toLowerCase() === webAppUrl.toLowerCase()) ||
+      /\.vercel\.app$/i.test(raw));
+
+  if (pointsToFrontend) {
+    console.warn(
+      `[Telegram Bot] TELEGRAM_WEBHOOK_URL (${raw}) points to frontend/Vercel instead of the Express backend.` +
+        (renderExternalUrl
+          ? ` Using RENDER_EXTERNAL_URL (${renderExternalUrl}) instead.`
+          : ' Falling back to polling.')
+    );
+    raw = '';
+  }
+
+  const chosen = raw || renderExternalUrl;
+  return chosen.startsWith('https://') ? chosen : '';
+}
+
 function escapeHtml(text) {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -108,11 +135,11 @@ async function ensureTelegramUser(tgFrom, chatId) {
   let driver = await store.findDriverByTelegramId(tgId);
 
   if (!driver) {
-    const count = await store.countDrivers();
+    const partnerId = await store.allocatePartnerId();
     const firstName = tgFrom.first_name || 'Partner';
     const fullName = [tgFrom.first_name, tgFrom.last_name].filter(Boolean).join(' ').trim() || firstName;
     driver = await store.createDriver({
-      partnerId: `DP-${2048 + count}`,
+      partnerId,
       name: fullName,
       firstName,
       phone: tgFrom.username ? `@${tgFrom.username}` : `TG-${tgId}`,
@@ -905,15 +932,30 @@ export async function handleTelegramUpdate(update) {
       return;
     }
 
-    if (text) {
+    if (text || msg.photo || msg.document || msg.location) {
       await callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text: '🛵 Use the buttons below or type /orders, /earnings, /status, or /myid.',
+        text: msg.photo || msg.document
+          ? '🛵 Only Admin accounts can upload bill slips here. Use /orders, /earnings, /status, or /myid.'
+          : '🛵 Use the buttons below or type /orders, /earnings, /status, or /myid.',
         reply_markup: buildMainKeyboard(driver.isOnline, false),
       });
     }
   } catch (err) {
-    console.error('[Telegram Bot Update Error]', err.message);
+    console.error('[Telegram Bot Update Error]', err);
+    if (update.callback_query?.id) {
+      await callTelegramApi('answerCallbackQuery', {
+        callback_query_id: update.callback_query.id,
+        text: 'Action failed. Please try again.',
+      }).catch(() => {});
+    }
+    const errChatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+    if (errChatId) {
+      await callTelegramApi('sendMessage', {
+        chat_id: errChatId,
+        text: '⚠️ Something went wrong while processing that request. Please try again or type /cancel.',
+      }).catch(() => {});
+    }
   }
 }
 
@@ -1005,11 +1047,12 @@ export async function initTelegramBot() {
       console.log(`Telegram Menu Button configured -> ${webAppUrl}`);
     }
 
-    const webhookBase = String(process.env.TELEGRAM_WEBHOOK_URL || '').trim().replace(/\/+$/, '');
-    if (webhookBase.startsWith('https://')) {
+    const webhookBase = resolveWebhookBaseUrl();
+    if (webhookBase) {
       const webhookPayload = {
         url: `${webhookBase}/api/telegram/webhook`,
         allowed_updates: ['message', 'callback_query'],
+        drop_pending_updates: false,
       };
       if (process.env.TELEGRAM_WEBHOOK_SECRET) {
         webhookPayload.secret_token = process.env.TELEGRAM_WEBHOOK_SECRET;

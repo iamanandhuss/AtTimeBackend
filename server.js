@@ -28,10 +28,24 @@ const app = express();
 app.set('trust proxy', 1);
 const server = http.createServer(app);
 
-const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
-  .split(',')
-  .map((o) => o.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const allowedOrigins = Array.from(
+  new Set(
+    [
+      ...(process.env.CLIENT_URL || 'http://localhost:5173').split(','),
+      process.env.WEBAPP_URL || '',
+    ]
+      .map((o) => {
+        const clean = o.trim().replace(/\/+$/, '');
+        if (!clean) return '';
+        try {
+          return new URL(clean).origin;
+        } catch {
+          return clean;
+        }
+      })
+      .filter(Boolean)
+  )
+);
 
 const allowVercelPreviews = process.env.ALLOW_VERCEL_PREVIEWS === 'true';
 

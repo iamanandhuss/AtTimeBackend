@@ -20,9 +20,9 @@ export async function sendOtp(req, res, next) {
     let driver = await store.findDriverByPhoneDigits(digits);
 
     if (!driver) {
-      const count = await store.countDrivers();
+      const partnerId = await store.allocatePartnerId();
       driver = await store.createDriver({
-        partnerId: `DP-${2048 + count}`,
+        partnerId,
         name: `Partner ${digits.slice(-4)}`,
         firstName: 'Partner',
         phone: formattedPhone,
@@ -140,11 +140,11 @@ export async function telegramLogin(req, res, next) {
     }
 
     if (!driver) {
-      const count = await store.countDrivers();
+      const partnerId = await store.allocatePartnerId();
       const fullName = [tgUser.firstName, tgUser.lastName].filter(Boolean).join(' ').trim() || 'SwiftDrop Partner';
       const hasPhone = optionalDigits.length === 10;
       driver = await store.createDriver({
-        partnerId: `DP-${2048 + count}`,
+        partnerId,
         name: fullName,
         firstName: tgUser.firstName || fullName.split(' ')[0],
         phone: hasPhone

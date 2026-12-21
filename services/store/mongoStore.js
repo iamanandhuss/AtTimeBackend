@@ -15,6 +15,7 @@ import {
   formatAdminOrderData,
   getDefaultPickupLocation,
   normalizeLocationPayload,
+  pickNextPartnerId,
 } from './orderHelpers.js';
 
 function httpError(statusCode, message) {
@@ -55,6 +56,11 @@ export const mongoStore = {
 
   async countDrivers() {
     return Driver.countDocuments();
+  },
+
+  async allocatePartnerId() {
+    const rows = await Driver.find({}, { partnerId: 1 }).lean();
+    return pickNextPartnerId(rows.map((r) => r.partnerId));
   },
 
   async createDriver(payload) {
