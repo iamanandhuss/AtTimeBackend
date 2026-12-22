@@ -34,6 +34,7 @@ const driverSchema = new mongoose.Schema(
     },
     rating: { type: Number, default: 4.9 },
     totalDeliveries: { type: Number, default: 0 },
+    passwordHash: { type: String, default: '' },
     otpCode: { type: String, default: null },
     otpExpiresAt: { type: Date, default: null },
     tokenVersion: { type: Number, default: 0 },

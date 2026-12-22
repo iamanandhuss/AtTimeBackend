@@ -1,5 +1,8 @@
 export function mapDriverRow(row, { includeSensitive = false } = {}) {
   if (!row) return null;
+  const rawPrefs = row.preferences && typeof row.preferences === 'object' ? row.preferences : {};
+  const { _adminPasswordHash, ...publicPreferences } = rawPrefs;
+
   const mapped = {
     _id: row.id,
     id: row.id,
@@ -17,7 +20,7 @@ export function mapDriverRow(row, { includeSensitive = false } = {}) {
       model: row.vehicle_model || 'Honda Activa 6G',
     },
     documents: Array.isArray(row.documents) ? row.documents : [],
-    preferences: row.preferences || {},
+    preferences: publicPreferences,
     rating: Number(row.rating ?? 4.9),
     totalDeliveries: Number(row.total_deliveries ?? 0),
     tokenVersion: Number(row.token_version ?? 0),
@@ -32,6 +35,7 @@ export function mapDriverRow(row, { includeSensitive = false } = {}) {
   if (includeSensitive) {
     mapped.otpCode = row.otp_code;
     mapped.otpExpiresAt = row.otp_expires_at ? new Date(row.otp_expires_at) : null;
+    mapped.passwordHash = _adminPasswordHash || '';
   }
   return mapped;
 }

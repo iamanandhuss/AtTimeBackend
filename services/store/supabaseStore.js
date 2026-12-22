@@ -93,7 +93,7 @@ export const supabaseStore = {
     return mapDriverRow(data, { includeSensitive });
   },
 
-  async findDriverByPhoneDigits(digits) {
+  async findDriverByPhoneDigits(digits, { includeSensitive = true } = {}) {
     const supabase = getSupabaseClient();
     const { data, error } = await supabase
       .from('sd_drivers')
@@ -101,7 +101,21 @@ export const supabaseStore = {
       .eq('phone_digits', digits)
       .maybeSingle();
     throwIfError(error);
-    return mapDriverRow(data, { includeSensitive: true });
+    return mapDriverRow(data, { includeSensitive });
+  },
+
+  async findDriverByEmail(email, { includeSensitive = false } = {}) {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return null;
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .select('*')
+      .ilike('email', clean)
+      .limit(1)
+      .maybeSingle();
+    throwIfError(error);
+    return mapDriverRow(data, { includeSensitive });
   },
 
   async findDriverByTelegramId(telegramId) {
@@ -140,6 +154,27 @@ export const supabaseStore = {
     return count || 0;
   },
 
+  async countAdmins() {
+    const supabase = getSupabaseClient();
+    const { count, error } = await supabase
+      .from('sd_drivers')
+      .select('*', { count: 'exact', head: true })
+      .eq('role', 'admin');
+    throwIfError(error);
+    return count || 0;
+  },
+
+  async listDrivers() {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .select('*')
+      .order('role', { ascending: true })
+      .order('created_at', { ascending: false });
+    throwIfError(error);
+    return (data || []).map((row) => mapDriverRow(row));
+  },
+
   async allocatePartnerId() {
     const supabase = getSupabaseClient();
     const { data, error } = await supabase.from('sd_drivers').select('partner_id');
@@ -149,28 +184,77 @@ export const supabaseStore = {
 
   async createDriver(payload) {
     const supabase = getSupabaseClient();
+    const basePrefs =
+      payload.preferences && typeof payload.preferences === 'object' ? { ...payload.preferences } : {};
+    if (payload.passwordHash) {
+      basePrefs._adminPasswordHash = payload.passwordHash;
+    }
+
+    const insertRow = {
+      partner_id: payload.partnerId,
+      name: payload.name,
+      first_name: payload.firstName,
+      phone: payload.phone,
+      phone_digits: payload.phoneDigits,
+      email: payload.email || '',
+      avatar_url: payload.avatarUrl || '',
+      is_online: payload.isOnline ?? true,
+      total_deliveries: payload.totalDeliveries ?? 0,
+      vehicle_type: payload.vehicle?.type || 'Two-wheeler',
+      vehicle_number: payload.vehicle?.number || 'KL 01 AB 1234',
+      vehicle_model: payload.vehicle?.model || 'Honda Activa 6G',
+      documents: payload.documents || [],
+      role: payload.role === 'admin' ? 'admin' : 'driver',
+      bot_state: payload.botState && typeof payload.botState === 'object' ? payload.botState : {},
+      ...(payload.telegramId ? { telegram_id: String(payload.telegramId) } : {}),
+      ...(payload.telegramUsername ? { telegram_username: payload.telegramUsername } : {}),
+      ...(payload.telegramChatId ? { telegram_chat_id: String(payload.telegramChatId) } : {}),
+    };
+    if (Object.keys(basePrefs).length > 0) {
+      insertRow.preferences = basePrefs;
+    }
+
     const { data, error } = await supabase
       .from('sd_drivers')
-      .insert({
-        partner_id: payload.partnerId,
-        name: payload.name,
-        first_name: payload.firstName,
-        phone: payload.phone,
-        phone_digits: payload.phoneDigits,
-        email: payload.email || '',
-        avatar_url: payload.avatarUrl || '',
-        is_online: payload.isOnline ?? true,
-        total_deliveries: payload.totalDeliveries ?? 0,
-        vehicle_type: payload.vehicle?.type || 'Two-wheeler',
-        vehicle_number: payload.vehicle?.number || 'KL 01 AB 1234',
-        vehicle_model: payload.vehicle?.model || 'Honda Activa 6G',
-        documents: payload.documents || [],
-        role: payload.role === 'admin' ? 'admin' : 'driver',
-        bot_state: payload.botState && typeof payload.botState === 'object' ? payload.botState : {},
-        ...(payload.telegramId ? { telegram_id: String(payload.telegramId) } : {}),
-        ...(payload.telegramUsername ? { telegram_username: payload.telegramUsername } : {}),
-        ...(payload.telegramChatId ? { telegram_chat_id: String(payload.telegramChatId) } : {}),
-      })
+      .insert(insertRow)
+      .select('*')
+      .single();
+    throwIfError(error);
+    return mapDriverRow(data);
+  },
+
+  async updateAdminCredentials(id, { name, email, passwordHash, role } = {}) {
+    if (!UUID_REGEX.test(String(id || ''))) return null;
+    const supabase = getSupabaseClient();
+    const { data: rawRow, error: fetchErr } = await supabase
+      .from('sd_drivers')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    throwIfError(fetchErr);
+    if (!rawRow) return null;
+
+    const patch = {};
+    if (typeof name === 'string' && name.trim()) {
+      patch.name = name.trim();
+      patch.first_name = patch.name.split(/\s+/)[0];
+    }
+    if (typeof email === 'string' && email.trim()) {
+      patch.email = email.trim().toLowerCase();
+    }
+    if (role === 'admin' || role === 'driver') {
+      patch.role = role;
+    }
+    if (typeof passwordHash === 'string' && passwordHash) {
+      const existingPrefs =
+        rawRow.preferences && typeof rawRow.preferences === 'object' ? rawRow.preferences : {};
+      patch.preferences = { ...existingPrefs, _adminPasswordHash: passwordHash };
+    }
+
+    const { data, error } = await supabase
+      .from('sd_drivers')
+      .update(patch)
+      .eq('id', id)
       .select('*')
       .single();
     throwIfError(error);
@@ -221,6 +305,37 @@ export const supabaseStore = {
       .select('*')
       .order('created_at', { ascending: false })
       .limit(limit);
+    throwIfError(error);
+    const itemsMap = await fetchOrderItemsMap(
+      supabase,
+      (orders || []).map((o) => o.id)
+    );
+    return (orders || []).map((row) => mapOrderRow(row, itemsMap.get(row.id) || []));
+  },
+
+  async listAdminOrders({ status = '', search = '', limit = 100 } = {}) {
+    const supabase = getSupabaseClient();
+    let query = supabase
+      .from('sd_orders')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (status && status !== 'ALL') {
+      if (status === 'ACTIVE') {
+        query = query.in('status', ['assigned', 'accepted', 'picked_up', 'in_transit']);
+      } else {
+        query = query.eq('status', status.toLowerCase());
+      }
+    }
+    if (search) {
+      const clean = String(search).trim();
+      query = query.or(
+        `order_number.ilike.%${clean}%,customer_name.ilike.%${clean}%,customer_code.ilike.%${clean}%,customer_phone.ilike.%${clean}%`
+      );
+    }
+
+    const { data: orders, error } = await query;
     throwIfError(error);
     const itemsMap = await fetchOrderItemsMap(
       supabase,
@@ -293,8 +408,20 @@ export const supabaseStore = {
       if (updates.vehicle.number) patch.vehicle_number = String(updates.vehicle.number).trim();
       if (updates.vehicle.model) patch.vehicle_model = String(updates.vehicle.model).trim();
     }
+    const rawPrefs = current.preferences || {};
     if (updates.preferences && typeof updates.preferences === 'object') {
-      patch.preferences = { ...(current.preferences || {}), ...updates.preferences };
+      const { _adminPasswordHash: _ignore, ...safeIncomingPrefs } = updates.preferences;
+      const { data: rawDriverRow } = await supabase
+        .from('sd_drivers')
+        .select('preferences')
+        .eq('id', id)
+        .maybeSingle();
+      const existingHash = rawDriverRow?.preferences?._adminPasswordHash;
+      patch.preferences = {
+        ...rawPrefs,
+        ...safeIncomingPrefs,
+        ...(existingHash ? { _adminPasswordHash: existingHash } : {}),
+      };
     }
 
     const { data, error } = await supabase
@@ -509,7 +636,101 @@ export const supabaseStore = {
       insertedItems = itemRows || [];
     }
 
-    return mapOrderRow(insertedOrder, insertedItems);
+    let mapped = mapOrderRow(insertedOrder, insertedItems);
+    if (payload.assignedDriverId && UUID_REGEX.test(String(payload.assignedDriverId))) {
+      const assigned = await this.assignOrderToDriver(mapped.id, payload.assignedDriverId);
+      mapped = assigned.order;
+    }
+    return mapped;
+  },
+
+  async assignOrderToDriver(orderId, driverId) {
+    if (!UUID_REGEX.test(String(orderId || ''))) throw httpError(400, 'Invalid order ID');
+    if (!UUID_REGEX.test(String(driverId || ''))) throw httpError(400, 'Invalid driver ID');
+    const supabase = getSupabaseClient();
+    const driver = await this.findDriverById(driverId);
+    if (!driver) throw httpError(404, 'Driver not found');
+
+    const { data: existing, error: findErr } = await supabase
+      .from('sd_orders')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+    throwIfError(findErr);
+    if (!existing) throw httpError(404, 'Order not found');
+    if (['delivered', 'cancelled'].includes(existing.status)) {
+      throw httpError(400, `Cannot assign an order that is already ${existing.status}`);
+    }
+
+    const patch = {
+      driver_id: driverId,
+      ...(existing.status === 'available'
+        ? { status: 'assigned', assigned_at: new Date().toISOString() }
+        : {}),
+    };
+    const { data: updatedOrder, error: updErr } = await supabase
+      .from('sd_orders')
+      .update(patch)
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    throwIfError(updErr);
+
+    const { error: delErr } = await supabase.from('sd_deliveries').upsert(
+      { order_id: orderId, driver_id: driverId, status: 'assigned' },
+      { onConflict: 'order_id' }
+    );
+    throwIfError(delErr);
+
+    const { data: notifRow, error: notifErr } = await supabase
+      .from('sd_notifications')
+      .insert({
+        driver_id: driverId,
+        type: 'order',
+        title: 'New order assigned by Admin',
+        message: `Order #${updatedOrder.order_number} (${updatedOrder.customer_name}) was assigned to you.`,
+        order_id: orderId,
+        time_label: 'Just now',
+        is_read: false,
+      })
+      .select('*')
+      .single();
+    throwIfError(notifErr);
+
+    const itemsMap = await fetchOrderItemsMap(supabase, [orderId]);
+    return {
+      order: mapOrderRow(updatedOrder, itemsMap.get(orderId) || []),
+      notification: mapNotificationRow(notifRow),
+    };
+  },
+
+  async cancelOrderByAdmin(orderId, reason = 'Cancelled by Admin') {
+    if (!UUID_REGEX.test(String(orderId || ''))) throw httpError(400, 'Invalid order ID');
+    const supabase = getSupabaseClient();
+    const { data: existing, error: findErr } = await supabase
+      .from('sd_orders')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+    throwIfError(findErr);
+    if (!existing) throw httpError(404, 'Order not found');
+    if (existing.status === 'delivered') {
+      throw httpError(400, 'Cannot cancel an order that has already been delivered');
+    }
+
+    const { data: updated, error: updErr } = await supabase
+      .from('sd_orders')
+      .update({
+        status: 'cancelled',
+        cancellation_reason: String(reason || 'Cancelled by Admin').trim(),
+      })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    throwIfError(updErr);
+
+    const itemsMap = await fetchOrderItemsMap(supabase, [orderId]);
+    return mapOrderRow(updated, itemsMap.get(orderId) || []);
   },
 
   async updateOrderLocation(orderId, actorDriver, locationPayload) {

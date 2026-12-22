@@ -24,6 +24,13 @@ export async function protect(req, res, next) {
   }
 }
 
+export async function requireAdmin(req, res, next) {
+  if (!req.driver || req.driver.role !== 'admin') {
+    return res.status(403).json({ message: 'Store Admin privileges required.' });
+  }
+  return next();
+}
+
 export async function optionalProtect(req, _res, next) {
   try {
     const header = req.headers.authorization || '';

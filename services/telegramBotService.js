@@ -190,7 +190,7 @@ function formatBillDateLabel(billData) {
   return [billData?.billDate, billData?.billTime].filter(Boolean).join(' · ');
 }
 
-async function notifyOnlineDriversAboutOrder(order, excludeChatId = '') {
+export async function notifyOnlineDriversAboutOrder(order, excludeChatId = '') {
   try {
     const drivers = await getStore().listOnlineTelegramDrivers();
     const locLabel = order.locationPending

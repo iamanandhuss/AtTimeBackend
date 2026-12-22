@@ -28,16 +28,29 @@ export const mongoStore = {
   async findDriverById(id, { includeSensitive = false } = {}) {
     if (!mongoose.Types.ObjectId.isValid(id)) return null;
     const query = Driver.findById(id);
-    if (!includeSensitive) query.select('-otpCode -otpExpiresAt');
+    if (!includeSensitive) query.select('-otpCode -otpExpiresAt -passwordHash');
     return query.lean();
   },
 
-  async findDriverByPhoneDigits(digits) {
-    return Driver.findOne({ phoneDigits: digits }).lean();
+  async findDriverByPhoneDigits(digits, { includeSensitive = false } = {}) {
+    const query = Driver.findOne({ phoneDigits: digits });
+    if (!includeSensitive) query.select('-otpCode -otpExpiresAt -passwordHash');
+    return query.lean();
+  },
+
+  async findDriverByEmail(email, { includeSensitive = false } = {}) {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return null;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const query = Driver.findOne({ email: new RegExp(`^${escaped}$`, 'i') });
+    if (!includeSensitive) query.select('-otpCode -otpExpiresAt -passwordHash');
+    return query.lean();
   },
 
   async findDriverByTelegramId(telegramId) {
-    return Driver.findOne({ telegramId: String(telegramId) }).select('-otpCode -otpExpiresAt').lean();
+    return Driver.findOne({ telegramId: String(telegramId) })
+      .select('-otpCode -otpExpiresAt -passwordHash')
+      .lean();
   },
 
   async linkDriverTelegram(id, { telegramId, telegramUsername = '', telegramChatId = '' }) {
@@ -50,12 +63,23 @@ export const mongoStore = {
       },
       { new: true }
     )
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
   async countDrivers() {
     return Driver.countDocuments();
+  },
+
+  async countAdmins() {
+    return Driver.countDocuments({ role: 'admin' });
+  },
+
+  async listDrivers() {
+    return Driver.find({})
+      .select('-otpCode -otpExpiresAt -passwordHash')
+      .sort({ role: 1, createdAt: -1 })
+      .lean();
   },
 
   async allocatePartnerId() {
@@ -68,9 +92,35 @@ export const mongoStore = {
       ...payload,
       totalDeliveries: payload.totalDeliveries ?? 0,
       role: payload.role === 'admin' ? 'admin' : 'driver',
+      passwordHash: payload.passwordHash || '',
       botState: payload.botState && typeof payload.botState === 'object' ? payload.botState : {},
     });
-    return doc.toObject();
+    const obj = doc.toObject();
+    delete obj.otpCode;
+    delete obj.otpExpiresAt;
+    delete obj.passwordHash;
+    return obj;
+  },
+
+  async updateAdminCredentials(id, { name, email, passwordHash, role } = {}) {
+    if (!mongoose.Types.ObjectId.isValid(id)) return null;
+    const patch = {};
+    if (typeof name === 'string' && name.trim()) {
+      patch.name = name.trim();
+      patch.firstName = patch.name.split(/\s+/)[0];
+    }
+    if (typeof email === 'string' && email.trim()) {
+      patch.email = email.trim().toLowerCase();
+    }
+    if (typeof passwordHash === 'string' && passwordHash) {
+      patch.passwordHash = passwordHash;
+    }
+    if (role === 'admin' || role === 'driver') {
+      patch.role = role;
+    }
+    return Driver.findByIdAndUpdate(id, patch, { new: true })
+      .select('-otpCode -otpExpiresAt -passwordHash')
+      .lean();
   },
 
   async setDriverRole(id, role) {
@@ -80,7 +130,7 @@ export const mongoStore = {
       { role: role === 'admin' ? 'admin' : 'driver' },
       { new: true }
     )
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
@@ -91,7 +141,7 @@ export const mongoStore = {
       { botState: botState && typeof botState === 'object' ? botState : {} },
       { new: true }
     )
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
@@ -100,12 +150,33 @@ export const mongoStore = {
       isOnline: true,
       telegramChatId: { $exists: true, $ne: '' },
     })
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
   async listRecentOrders(limit = 15) {
     return Order.find({}).sort({ createdAt: -1 }).limit(limit).lean();
+  },
+
+  async listAdminOrders({ status = '', search = '', limit = 100 } = {}) {
+    const query = {};
+    if (status && status !== 'ALL') {
+      if (status === 'ACTIVE') {
+        query.status = { $in: ['assigned', 'accepted', 'picked_up', 'in_transit'] };
+      } else {
+        query.status = status.toLowerCase();
+      }
+    }
+    if (search) {
+      const regex = new RegExp(String(search).trim(), 'i');
+      query.$or = [
+        { orderNumber: regex },
+        { customerName: regex },
+        { customerCode: regex },
+        { customerPhone: regex },
+      ];
+    }
+    return Order.find(query).sort({ createdAt: -1 }).limit(limit).lean();
   },
 
   async saveDriverOtp(id, otpCode, otpExpiresAt) {
@@ -118,7 +189,7 @@ export const mongoStore = {
       { otpCode: null, otpExpiresAt: null },
       { new: true }
     )
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
@@ -153,13 +224,13 @@ export const mongoStore = {
     }
 
     return Driver.findByIdAndUpdate(id, allowed, { new: true, runValidators: true })
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
   async updateDriverStatus(id, isOnline) {
     return Driver.findByIdAndUpdate(id, { isOnline }, { new: true })
-      .select('-otpCode -otpExpiresAt')
+      .select('-otpCode -otpExpiresAt -passwordHash')
       .lean();
   },
 
@@ -294,7 +365,62 @@ export const mongoStore = {
     );
 
     const created = await Order.create(orderData);
+    if (payload.assignedDriverId && mongoose.Types.ObjectId.isValid(payload.assignedDriverId)) {
+      const { order } = await this.assignOrderToDriver(created._id.toString(), payload.assignedDriverId);
+      return order;
+    }
     return created.toObject();
+  },
+
+  async assignOrderToDriver(orderId, driverId) {
+    if (!mongoose.Types.ObjectId.isValid(orderId)) throw httpError(400, 'Invalid order ID');
+    if (!mongoose.Types.ObjectId.isValid(driverId)) throw httpError(400, 'Invalid driver ID');
+    const driver = await Driver.findById(driverId).lean();
+    if (!driver) throw httpError(404, 'Driver not found');
+
+    const order = await Order.findById(orderId);
+    if (!order) throw httpError(404, 'Order not found');
+    if (['delivered', 'cancelled'].includes(order.status)) {
+      throw httpError(400, `Cannot assign an order that is already ${order.status}`);
+    }
+
+    order.driverId = driver._id;
+    if (order.status === 'available') {
+      order.status = 'assigned';
+      order.assignedAt = new Date();
+    }
+    await order.save();
+
+    await Delivery.findOneAndUpdate(
+      { orderId: order._id },
+      { orderId: order._id, driverId: driver._id, status: 'assigned' },
+      { upsert: true, new: true }
+    );
+
+    const notification = await Notification.create({
+      driverId: driver._id,
+      type: 'order',
+      title: 'New order assigned by Admin',
+      message: `Order #${order.orderNumber} (${order.customerName}) was assigned to you.`,
+      orderId: order._id,
+      timeLabel: 'Just now',
+      isRead: false,
+    });
+
+    return { order: order.toObject(), notification: notification.toObject() };
+  },
+
+  async cancelOrderByAdmin(orderId, reason = 'Cancelled by Admin') {
+    if (!mongoose.Types.ObjectId.isValid(orderId)) throw httpError(400, 'Invalid order ID');
+    const order = await Order.findById(orderId);
+    if (!order) throw httpError(404, 'Order not found');
+    if (order.status === 'delivered') {
+      throw httpError(400, 'Cannot cancel an order that has already been delivered');
+    }
+    order.status = 'cancelled';
+    order.cancellationReason = String(reason || 'Cancelled by Admin').trim();
+    await order.save();
+    return order.toObject();
   },
 
   async updateOrderLocation(orderId, actorDriver, locationPayload) {
