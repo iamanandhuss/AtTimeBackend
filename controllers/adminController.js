@@ -98,16 +98,21 @@ export async function createAdminOrder(req, res, next) {
 
     let resolvedLoc = {};
     let isLocationPending = Boolean(locationPending);
-    if (!isLocationPending && deliveryLocation && typeof deliveryLocation === 'object') {
+    if (deliveryLocation && typeof deliveryLocation === 'object') {
       const hasInput =
         (deliveryLocation.lat != null && deliveryLocation.lng != null) ||
         String(deliveryLocation.rawLocation || '').trim() ||
         String(deliveryLocation.address || '').trim() ||
+        String(deliveryLocation.landmark || '').trim() ||
         String(deliveryLocation.locationLink || '').trim();
 
       if (hasInput) {
         resolvedLoc = await resolveIncomingLocation(deliveryLocation);
-        isLocationPending = !(resolvedLoc?.lat != null && resolvedLoc?.lng != null);
+        if (resolvedLoc?.lat != null && resolvedLoc?.lng != null) {
+          isLocationPending = false;
+        } else {
+          isLocationPending = true;
+        }
       } else {
         isLocationPending = true;
       }

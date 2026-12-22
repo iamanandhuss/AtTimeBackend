@@ -1,5 +1,5 @@
 import { parseBillSlip } from '../services/billParserService.js';
-import { resolveIncomingLocation } from '../services/locationParser.js';
+import { parseLocationInput, resolveIncomingLocation } from '../services/locationParser.js';
 import { emitBroadcast, emitToDriver } from '../services/socketService.js';
 import { getStore } from '../services/store/index.js';
 import { notifyDriverTelegram } from '../services/telegramBotService.js';
@@ -134,6 +134,19 @@ export async function parseBillPreview(req, res, next) {
     });
 
     return res.json({ billData });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function resolveLocationPreview(req, res, next) {
+  try {
+    const rawLocation = String(req.body?.rawLocation || '').trim();
+    if (!rawLocation) {
+      return res.status(400).json({ message: 'Please provide a map link or coordinates to resolve.' });
+    }
+    const resolved = await parseLocationInput(rawLocation);
+    return res.json({ resolved });
   } catch (err) {
     return next(err);
   }
