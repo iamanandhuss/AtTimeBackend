@@ -14,6 +14,10 @@ const orderSchema = new mongoose.Schema(
     customerPhone: { type: String, default: '' },
     customerCode: { type: String, default: '', index: true },
     customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
+    billNumber: { type: String, default: '' },
+    billDate: { type: String, default: '' },
+    billTime: { type: String, default: '' },
+    branchName: { type: String, default: '' },
     billSlipUrl: { type: String, default: '' },
     locationPending: { type: Boolean, default: false },
     pickupLocation: {

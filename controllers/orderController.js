@@ -1,3 +1,4 @@
+import { parseBillSlip } from '../services/billParserService.js';
 import { resolveIncomingLocation } from '../services/locationParser.js';
 import { emitBroadcast, emitToDriver } from '../services/socketService.js';
 import { getStore } from '../services/store/index.js';
@@ -100,6 +101,39 @@ export async function rejectOrder(req, res, next) {
       emitToDriver(req.driver._id, 'order:updated', result.order);
     }
     return res.json({ message: result.message });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function parseBillPreview(req, res, next) {
+  try {
+    const { imageBase64 = '', mimeType = 'image/jpeg', rawText = '', caption = '' } = req.body || {};
+    let imageBuffer = null;
+    let resolvedMime = mimeType;
+
+    if (imageBase64) {
+      const dataUrlMatch = String(imageBase64).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (dataUrlMatch) {
+        resolvedMime = dataUrlMatch[1];
+        imageBuffer = Buffer.from(dataUrlMatch[2], 'base64');
+      } else {
+        imageBuffer = Buffer.from(String(imageBase64), 'base64');
+      }
+    }
+
+    if (!imageBuffer && !String(rawText || '').trim()) {
+      return res.status(400).json({ message: 'Please provide imageBase64 or rawText to parse.' });
+    }
+
+    const billData = await parseBillSlip({
+      imageBuffer,
+      mimeType: resolvedMime,
+      rawText,
+      caption,
+    });
+
+    return res.json({ billData });
   } catch (err) {
     return next(err);
   }

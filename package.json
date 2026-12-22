@@ -17,6 +17,7 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.9.3",
     "morgan": "^1.10.0",
+    "sharp": "^0.35.6",
     "socket.io": "^4.8.1",
     "tesseract.js": "^7.0.0"
   },

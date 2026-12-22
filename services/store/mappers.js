@@ -68,6 +68,9 @@ export function mapOrderRow(row, items = []) {
     customerPhone: row.customer_phone || '',
     customerCode: row.customer_code || '',
     customerId: row.customer_id || null,
+    billNumber: row.bill_number || '',
+    billDate: row.bill_date || '',
+    billTime: row.bill_time || '',
     billSlipUrl: row.bill_slip_url || '',
     locationPending: Boolean(row.location_pending),
     pickupLocation: {

@@ -83,8 +83,13 @@ export function formatAdminOrderData(payload, existingOrderNumbers = []) {
   const nextNumber = numericExisting.length > 0 ? Math.max(...numericExisting) + 1 : 1001;
   const orderNumber = String(payload.orderNumber || nextNumber);
 
+  const defaultPickup = getDefaultPickupLocation();
+  const branchName = String(payload.branchName || '').trim();
   const pickup = {
-    ...getDefaultPickupLocation(),
+    ...defaultPickup,
+    ...(branchName && !defaultPickup.name.toLowerCase().includes(branchName.toLowerCase())
+      ? { name: `${defaultPickup.name} (${branchName})` }
+      : {}),
     ...(payload.pickupLocation || {}),
   };
 
@@ -112,6 +117,10 @@ export function formatAdminOrderData(payload, existingOrderNumbers = []) {
     customerId: payload.customerId || null,
     customerName: String(payload.customerName || (customerCode ? `Customer ${customerCode}` : 'Walk-in Customer')).trim(),
     customerPhone: String(payload.customerPhone || '').trim(),
+    billNumber: String(payload.billNumber || '').trim(),
+    billDate: String(payload.billDate || '').trim(),
+    billTime: String(payload.billTime || '').trim(),
+    branchName,
     billSlipUrl: String(payload.billSlipUrl || '').trim(),
     locationPending: Boolean(locationPending),
     pickupLocation: pickup,

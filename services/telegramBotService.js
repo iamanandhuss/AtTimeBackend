@@ -177,9 +177,17 @@ async function ensureTelegramUser(tgFrom, chatId) {
 function formatItemsSummary(items = []) {
   if (!Array.isArray(items) || items.length === 0) return '• See bill slip';
   return items
-    .slice(0, 6)
-    .map((it) => `• ${escapeHtml(it.name)} × ${it.quantity || 1}${it.price ? ` (₹${it.price})` : ''}`)
+    .slice(0, 8)
+    .map((it) => {
+      const priceVal = Number(it.price || 0);
+      const priceLabel = priceVal > 0 ? ` (₹${priceVal.toFixed(2)})` : '';
+      return `• ${escapeHtml(it.name)} × ${it.quantity || 1}${priceLabel}`;
+    })
     .join('\n');
+}
+
+function formatBillDateLabel(billData) {
+  return [billData?.billDate, billData?.billTime].filter(Boolean).join(' · ');
 }
 
 async function notifyOnlineDriversAboutOrder(order, excludeChatId = '') {
@@ -232,6 +240,10 @@ async function finalizeAndCreateOrder({
     customerCode,
     customerName: billData?.customerName || '',
     customerPhone: billData?.customerPhone || '',
+    billNumber: billData?.billNumber || '',
+    billDate: billData?.billDate || '',
+    billTime: billData?.billTime || '',
+    branchName: billData?.branch || '',
     billSlipUrl: billSlipUrl || '',
     items: billData?.items || [],
     orderAmount: Number(billData?.totalAmount || 0),
@@ -256,12 +268,15 @@ async function finalizeAndCreateOrder({
       ? `\n🗺 <a href="https://maps.google.com/?q=${order.deliveryLocation.lat},${order.deliveryLocation.lng}">Open Pin in Google Maps</a>`
       : '';
 
+  const billDateLabel = formatBillDateLabel(billData);
   const text = [
     `✅ <b>Order #${escapeHtml(order.orderNumber)} Created &amp; Published!</b>`,
     order.customerCode ? `🏷 Customer ID: <code>${escapeHtml(order.customerCode)}</code>` : null,
     `👤 Customer: ${escapeHtml(order.customerName)}${order.customerPhone ? ` · ${escapeHtml(order.customerPhone)}` : ''}`,
-    `💵 Amount: <b>₹${Number(order.orderAmount || 0).toFixed(2)}</b> (${escapeHtml(order.paymentMethod)})`,
-    `\n<b>Items:</b>\n${formatItemsSummary(order.items)}`,
+    billDateLabel ? `📅 Bill Date: ${escapeHtml(billDateLabel)}` : null,
+    billData?.branch ? `🏪 Branch: ${escapeHtml(billData.branch)}` : null,
+    `💵 Total Amt: <b>₹${Number(order.orderAmount || 0).toFixed(2)}</b> (${escapeHtml(order.paymentMethod)})`,
+    `\n<b>Products:</b>\n${formatItemsSummary(order.items)}`,
     `\n${locStatus}${coordsLink}`,
     `\n<i>No delivery OTP required — delivery partner completes directly at drop-off.</i>`,
   ]
@@ -289,12 +304,15 @@ async function processRecognizedBill({ store, chatId, adminDriver, customerCode,
       billSlipUrl: billSlipUrl || '',
     });
 
+    const billDateLabel = formatBillDateLabel(billData);
     const text = [
       '🧾 <b>Bill Slip Recognized</b>',
-      billData.customerName ? `👤 Name: ${escapeHtml(billData.customerName)}` : null,
+      billData.customerName ? `👤 Customer: ${escapeHtml(billData.customerName)}` : null,
+      billDateLabel ? `📅 Date: ${escapeHtml(billDateLabel)}` : null,
       billData.customerPhone ? `📞 Phone: ${escapeHtml(billData.customerPhone)}` : null,
-      `💵 Amount: <b>₹${Number(billData.totalAmount || 0).toFixed(2)}</b> (${escapeHtml(billData.paymentMethod || 'Paid Online')})`,
-      `\n<b>Items:</b>\n${formatItemsSummary(billData.items)}`,
+      billData.branch ? `🏪 Branch: ${escapeHtml(billData.branch)}` : null,
+      `💵 Total Amt: <b>₹${Number(billData.totalAmount || 0).toFixed(2)}</b> (${escapeHtml(billData.paymentMethod || 'Paid Online')})`,
+      `\n<b>Products:</b>\n${formatItemsSummary(billData.items)}`,
       '\n🏷 Please send the <b>Customer ID / Code</b> (for example: <code>C101</code>) to save &amp; check saved location.',
     ]
       .filter(Boolean)
@@ -349,13 +367,16 @@ async function processRecognizedBill({ store, chatId, adminDriver, customerCode,
     billSlipUrl: billSlipUrl || '',
   });
 
+  const billDateLabel = formatBillDateLabel(billData);
   const promptText = [
     `🧾 <b>Bill Recorded for Customer <code>${escapeHtml(cleanCode)}</code></b>`,
     (billData.customerName || savedCustomer?.name)
       ? `👤 Customer: ${escapeHtml(billData.customerName || savedCustomer?.name)}`
       : null,
-    `💵 Total: <b>₹${Number(billData.totalAmount || 0).toFixed(2)}</b> (${escapeHtml(billData.paymentMethod || 'Paid Online')})`,
-    `\n<b>Recognized Items:</b>\n${formatItemsSummary(billData.items)}`,
+    billDateLabel ? `📅 Date: ${escapeHtml(billDateLabel)}` : null,
+    billData.branch ? `🏪 Branch: ${escapeHtml(billData.branch)}` : null,
+    `💵 Total Amt: <b>₹${Number(billData.totalAmount || 0).toFixed(2)}</b> (${escapeHtml(billData.paymentMethod || 'Paid Online')})`,
+    `\n<b>Recognized Products:</b>\n${formatItemsSummary(billData.items)}`,
     '\n📍 <b>No saved GPS location in DB for this Customer ID.</b>',
     'Please share/forward the location from <b>WhatsApp, Google Maps link, Telegram 📍 pin, or type the address</b>.',
     'Or tap <b>Proceed Without Location</b> so the delivery partner captures it at the destination.',
